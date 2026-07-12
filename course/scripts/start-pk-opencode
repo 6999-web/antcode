@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -f /usr/local/lib/antcode-course-pack-lib.sh ]; then
+  # shellcheck source=/usr/local/lib/antcode-course-pack-lib.sh
+  source /usr/local/lib/antcode-course-pack-lib.sh
+fi
+
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+export LC_CTYPE="${LC_CTYPE:-C.UTF-8}"
+export HOME="${HOME:-/home/agent}"
+export USER="${USER:-agent}"
+export LOGNAME="${LOGNAME:-agent}"
+if command -v bash >/dev/null 2>&1; then
+  export SHELL="${SHELL:-$(command -v bash)}"
+else
+  export SHELL="${SHELL:-/bin/sh}"
+fi
+if [ -z "${PS1:-}" ] || [ "$PS1" = "$ " ] || [ "$PS1" = "$" ]; then
+  PS1='\u@\h:\w\$ '
+  export PS1
+fi
+
+ensure_writable_dir() {
+  local path="$1"
+  [ -n "$path" ] || return 1
+  mkdir -p "$path" 2>/dev/null || return 1
+  [ -w "$path" ]
+}
+
+export NPM_CONFIG_CACHE="${NPM_CONFIG_CACHE:-$HOME/.cache/npm}"
+export npm_config_cache="${npm_config_cache:-$NPM_CONFIG_CACHE}"
+export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$HOME/.cache/pip}"
+export PNPM_HOME="${PNPM_HOME:-$HOME/.local/share/pnpm}"
+export PNPM_STORE_DIR="${PNPM_STORE_DIR:-$HOME/.cache/pnpm/store}"
+export PATH="$PNPM_HOME:$PATH"
+
+if ! ensure_writable_dir "$NPM_CONFIG_CACHE"; then
+  export NPM_CONFIG_CACHE="$HOME/.cache/npm"
+  export npm_config_cache="$NPM_CONFIG_CACHE"
+  ensure_writable_dir "$NPM_CONFIG_CACHE" || true
+fi
+
+if ! ensure_writable_dir "$PIP_CACHE_DIR"; then
+  export PIP_CACHE_DIR="$HOME/.cache/pip"
+  ensure_writable_dir "$PIP_CACHE_DIR" || true
+fi
+
+if ! ensure_writable_dir "$PNPM_STORE_DIR"; then
+  export PNPM_STORE_DIR="$HOME/.cache/pnpm/store"
+  ensure_writable_dir "$PNPM_STORE_DIR" || true
+fi
+ensure_writable_dir "$PNPM_HOME" || true
+
+if command -v init-course-workspace >/dev/null 2>&1; then
+  init-course-workspace
+fi
+
+workspace_dir="${COURSE_WORKSPACE_DIR:-/home/agent/projects/workspace}"
+if [ -d "${workspace_dir%/}/.venv/bin" ]; then
+  export VIRTUAL_ENV="${workspace_dir%/}/.venv"
+  export PATH="${workspace_dir%/}/.venv/bin:$PATH"
+fi
+
+if [ -n "${OPENCODE_CONFIG_DIR:-}" ]; then
+  opencode_config_dir="$OPENCODE_CONFIG_DIR"
+elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
+  opencode_config_dir="${XDG_CONFIG_HOME%/}/opencode"
+else
+  opencode_config_dir="/home/agent/.config/opencode"
+fi
+opencode_config_file="${opencode_config_dir}/opencode.json"
+
+if [ -n "${OPENCODE_CONFIG_CONTENT:-}" ]; then
+  mkdir -p "$opencode_config_dir"
+  umask 077
+  OPENCODE_CONFIG_FILE="$opencode_config_file" bun --bun - <<'JS'
+const fs = require("fs")
+
+const file = process.env.OPENCODE_CONFIG_FILE
+const incomingRaw = process.env.OPENCODE_CONFIG_CONTENT || "{}"
+
+function parseJSON(raw) {
+  if (!raw || !String(raw).trim()) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function uniqueStrings(values) {
+  const out = []
+  const seen = new Set()
+  for (const value of values) {
+    if (typeof value !== "string" || !value.trim()) continue
+    if (value.endsWith("/TEACHING_MEMORY.md") || value === "TEACHING_MEMORY.md") continue
+    if (value.endsWith("/LAST_CLASS.md") || value === "LAST_CLASS.md") continue
+    if (seen.has(value)) continue
+    seen.add(value)
+    out.push(value)
+  }
+  return out
+}
+
+function sanitizeProviderModels(provider) {
+  if (!provider || typeof provider !== "object") return provider
+  for (const entry of Object.values(provider)) {
+    if (!entry || typeof entry !== "object") continue
+    const npm = typeof entry.npm === "string" ? entry.npm : ""
+    const isOpenAICompatible = npm.includes("openai-compatible")
+    if (!isOpenAICompatible) continue
+    const models = entry.models
+    if (!models || typeof models !== "object") continue
+    for (const model of Object.values(models)) {
+      if (!model || typeof model !== "object") continue
+      model.attachment = false
+      model.modalities = { input: ["text"], output: ["text"] }
+      if (model.reasoning === true && (!model.interleaved || typeof model.interleaved !== "object")) {
+        model.interleaved = { field: "reasoning_content" }
+      }
+    }
+  }
+  return provider
+}
+
+function providerOptions(entry) {
+  return entry && typeof entry === "object" && entry.options && typeof entry.options === "object" ? entry.options : {}
+}
+
+function providerBaseURL(entry) {
+  const options = providerOptions(entry)
+  return typeof options.baseURL === "string" ? options.baseURL.replace(/\/+$/, "") : ""
+}
+
+function isOpenAICompatibleProvider(entry) {
+  if (!entry || typeof entry !== "object") return false
+  const npm = typeof entry.npm === "string" ? entry.npm : ""
+  return npm.includes("openai-compatible")
+}
+
+function providerDisplayName(entry) {
+  return entry && typeof entry === "object" && typeof entry.name === "string" ? entry.name.trim() : ""
+}
+
+function cleanupManagedProviders(existingProvider, incomingProvider) {
+  const managed = Object.entries(incomingProvider)
+    .filter(([key, entry]) => key !== "anthropic" && isOpenAICompatibleProvider(entry))
+    .map(([key, entry]) => ({
+      key,
+      name: providerDisplayName(entry),
+      baseURL: providerBaseURL(entry),
+    }))
+
+  if (managed.length === 0) return existingProvider
+
+  const cleaned = { ...existingProvider }
+  for (const [key, entry] of Object.entries(existingProvider)) {
+    if (key === "anthropic") continue
+    if (!isOpenAICompatibleProvider(entry)) continue
+    const name = providerDisplayName(entry)
+    const baseURL = providerBaseURL(entry)
+    const shouldRemove = key.startsWith("src_") || managed.some((item) => {
+      if (key === item.key) return true
+      if (item.baseURL && baseURL && item.baseURL === baseURL) return true
+      if (item.name && name && item.name === name) return true
+      return false
+    })
+    if (shouldRemove) delete cleaned[key]
+  }
+  return cleaned
+}
+
+const existing = fs.existsSync(file) ? parseJSON(fs.readFileSync(file, "utf8")) : {}
+const incoming = parseJSON(incomingRaw)
+const hadExistingConfig = fs.existsSync(file)
+
+const merged = { ...existing, ...incoming }
+
+if (existing.instructions || incoming.instructions) {
+  merged.instructions = uniqueStrings([
+    ...(Array.isArray(existing.instructions) ? existing.instructions : []),
+    ...(Array.isArray(incoming.instructions) ? incoming.instructions : []),
+  ])
+}
+
+const existingProvider = existing.provider && typeof existing.provider === "object" ? existing.provider : {}
+const incomingProvider = incoming.provider && typeof incoming.provider === "object" ? incoming.provider : {}
+if (Object.keys(existingProvider).length > 0 || Object.keys(incomingProvider).length > 0) {
+  merged.provider = sanitizeProviderModels({ ...cleanupManagedProviders(existingProvider, incomingProvider), ...incomingProvider })
+}
+
+for (const key of ["model", "small_model", "enabled_providers", "disabled_providers"]) {
+  if (Object.prototype.hasOwnProperty.call(incoming, key)) merged[key] = incoming[key]
+}
+
+fs.writeFileSync(file, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 })
+console.log(`${hadExistingConfig ? "merged" : "wrote"} opencode config at ${file}`)
+JS
+fi
+
+cd /home/agent/projects/workspace
+
+office_preview_cmd=""
+if command -v office-preview-server >/dev/null 2>&1; then
+  office_preview_cmd="office-preview-server"
+elif [ -f /usr/local/lib/antcode-course-pack-lib.sh ]; then
+  office_preview_cmd="$(antcode_find_pack_tool office-preview-server || true)"
+fi
+
+office_preview_pid=""
+if [ -n "$office_preview_cmd" ]; then
+  echo "starting office preview on 0.0.0.0:${OFFICE_PREVIEW_PORT:-8010}"
+  "$office_preview_cmd" &
+  office_preview_pid="$!"
+fi
+
+echo "starting opencode API on 0.0.0.0:4096"
+env -u OPENCODE_CONFIG_CONTENT opencode serve --hostname 0.0.0.0 --port 4096 &
+opencode_pid="$!"
+
+cleanup() {
+  if [ -n "$office_preview_pid" ]; then
+    kill "$office_preview_pid" >/dev/null 2>&1 || true
+  fi
+  kill "$opencode_pid" >/dev/null 2>&1 || true
+}
+trap cleanup INT TERM EXIT
+
+ready=0
+for _ in $(seq 1 60); do
+  if command -v curl >/dev/null 2>&1; then
+    if [ -n "${OPENCODE_SERVER_PASSWORD:-}" ]; then
+      if curl -fsS -u "opencode:${OPENCODE_SERVER_PASSWORD}" http://127.0.0.1:4096/global/health >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+    elif curl -fsS http://127.0.0.1:4096/global/health >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+  else
+    # Fallback for very small images without curl: give the API a short boot window.
+    sleep 3
+    ready=1
+    break
+  fi
+  if ! kill -0 "$opencode_pid" >/dev/null 2>&1; then
+    echo "opencode serve exited before pk UI started" >&2
+    wait "$opencode_pid"
+    exit $?
+  fi
+  sleep 1
+done
+
+if [ "$ready" != "1" ]; then
+  echo "opencode serve did not become ready on 127.0.0.1:4096" >&2
+  exit 1
+fi
+
+echo "starting pk opencode UI on 0.0.0.0:${PK_OPENCODE_UI_PORT:-3000}"
+exec env \
+  API_URL="${PK_OPENCODE_API_URL:-http://127.0.0.1:4096}" \
+  PORT="${PK_OPENCODE_UI_PORT:-3000}" \
+  BASE_PATH="${PK_OPENCODE_BASE_PATH:-/}" \
+  DIST_DIR="${PK_OPENCODE_DIST_DIR:-/opt/pk-opencode-ui/dist}" \
+  BRANDING_NAME="${PK_OPENCODE_BRANDING_NAME:-antcode}" \
+  bun run /opt/pk-opencode-ui/serve-ui.ts

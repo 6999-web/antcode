@@ -1,0 +1,79 @@
+# IDE / editor
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+!.env.development.example
+!.env.offline.example
+/auth.json
+cookies.txt
+AuthKey_*.p8
+deploy/ansible/inventory.ini
+deploy/*.csv
+deploy/*.xlsx
+
+# Local runtime state
+.local/
+.agentserver/
+.claude/
+.codex/
+.worktrees/
+.claude/worktrees/
+
+# Build caches
+.gocache/
+.gopath/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+
+# Node / frontend
+node_modules/
+.pnpm-store/
+web/node_modules/
+web/dist/
+sidecar-ts/dist/
+opencodeweb/dist/
+opencodeweb/dist-pk/
+
+# Go / binaries
+bin/
+*.test
+coverage.out
+opencode-bin
+opencode-bin.bak-*
+
+# Project build / packaging output
+dist/
+*.tgz
+*.tar.gz
+*.tar
+*.gz
+*.zip
+
+# Temp / misc
+200
+tmp/
+temp/
+/ui界面/
+
+# Backup files
+*.go.[0-9]*
+*.ts.[0-9]*
+*.tsx.[0-9]*

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source /usr/local/lib/antcode-course-pack-lib.sh
+
+tool="$(basename "$0")"
+course_root="$(antcode_course_root || true)"
+
+find_workspace_venv() {
+  local dir="${PWD:-/home/agent/projects/workspace}"
+  local workspace_root="${COURSE_WORKSPACE_DIR:-/home/agent/projects/workspace}"
+
+  while [[ -n "$dir" && "$dir" != "/" ]]; do
+    if [[ -x "$dir/.venv/bin/${tool}" ]]; then
+      printf '%s\n' "$dir/.venv"
+      return 0
+    fi
+    if [[ "$dir" == "$workspace_root" ]]; then
+      break
+    fi
+    dir="$(dirname "$dir")"
+  done
+
+  if [[ -x "$workspace_root/.venv/bin/${tool}" ]]; then
+    printf '%s\n' "$workspace_root/.venv"
+    return 0
+  fi
+  return 1
+}
+
+workspace_venv="$(find_workspace_venv || true)"
+python_venv="${workspace_venv:-}"
+if [[ -z "$python_venv" ]]; then
+  python_venv="$(antcode_pack_python_venv "$course_root" || antcode_python_venv_root "$course_root" || true)"
+fi
+
+if [[ -z "$python_venv" ]]; then
+  echo "No course python environment found for ${tool}. Checked /opt/antcode-course and ANTCODE_PACKS_ROOT." >&2
+  exit 1
+fi
+
+target="${python_venv}/bin/${tool}"
+if [[ ! -x "$target" ]]; then
+  echo "Tool not found in course python environment: ${target}" >&2
+  exit 1
+fi
+
+exec "$target" "$@"

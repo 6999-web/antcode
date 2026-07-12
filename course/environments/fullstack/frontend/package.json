@@ -1,0 +1,34 @@
+{
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173"
+  },
+  "dependencies": {
+    "@iconify/vue": "latest",
+    "@vitejs/plugin-vue": "latest",
+    "@vueuse/core": "latest",
+    "axios": "latest",
+    "dayjs": "latest",
+    "echarts": "latest",
+    "element-plus": "latest",
+    "lodash-es": "latest",
+    "pinia": "latest",
+    "vite": "latest",
+    "vue": "latest",
+    "vue-i18n": "10.0.0",
+    "vue-router": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "autoprefixer": "latest",
+    "less": "latest",
+    "postcss": "latest",
+    "sass": "latest",
+    "tailwindcss": "latest",
+    "typescript": "latest",
+    "unplugin-auto-import": "latest",
+    "unplugin-vue-components": "latest",
+    "vue-tsc": "latest"
+  }
+}

@@ -1,0 +1,51 @@
+FROM agentserver-agent:latest
+
+USER root
+
+ENV COURSE_HOME=/opt/antcode-course
+ENV ANTCODE_PACKS_ROOT=/opt/antcode/packs
+ENV NPM_CONFIG_CACHE=/home/agent/.cache/npm
+ENV npm_config_cache=/home/agent/.cache/npm
+ENV NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+ENV PNPM_HOME=/home/agent/.local/share/pnpm
+ENV PNPM_STORE_DIR=/home/agent/.cache/pnpm/store
+ENV PIP_CACHE_DIR=/home/agent/.cache/pip
+ENV PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple
+
+RUN sed -i 's|http://deb.debian.org|http://mirrors.cloud.tencent.com|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p "${COURSE_HOME}" "${ANTCODE_PACKS_ROOT}" \
+    /tmp/antcode-course/cache/npm /tmp/antcode-course/cache/pip \
+    /home/agent/.cache/npm /home/agent/.cache/pnpm/store /home/agent/.cache/pip \
+    /home/agent/.local/share/pnpm
+
+COPY course/scripts "${COURSE_HOME}/scripts"
+COPY course/scripts/course-pack-lib.sh /usr/local/lib/antcode-course-pack-lib.sh
+COPY course/scripts/antcode-npm-wrapper /usr/local/bin/npm
+COPY course/scripts/course-tool-shim /usr/local/bin/course-tool-shim
+COPY course/scripts/create-course-project /usr/local/bin/create-course-project
+COPY course/scripts/prepare-course-project /usr/local/bin/prepare-course-project
+COPY course/scripts/init-course-workspace /usr/local/bin/init-course-workspace
+COPY course/scripts/check-course-workspace /usr/local/bin/check-course-workspace
+COPY course/scripts/course-entrypoint /usr/local/bin/course-entrypoint
+
+RUN chmod +x /usr/local/bin/npm /usr/local/bin/course-tool-shim /usr/local/bin/create-course-project /usr/local/bin/prepare-course-project /usr/local/bin/init-course-workspace /usr/local/bin/check-course-workspace /usr/local/bin/course-entrypoint \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/python \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/python3 \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/pip \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/pip3 \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/uvicorn \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/fastapi \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/flask \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/pytest \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/py.test \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/httpx \
+    && ln -sf /usr/local/bin/course-tool-shim /usr/local/bin/alembic \
+    && chown -R agent:agent "${COURSE_HOME}" /home/agent/.cache /home/agent/.local /tmp/antcode-course/cache
+
+USER agent
+
+WORKDIR /home/agent/projects
+
+ENTRYPOINT ["course-entrypoint"]

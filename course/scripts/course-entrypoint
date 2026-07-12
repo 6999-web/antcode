@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source /usr/local/lib/antcode-course-pack-lib.sh
+
+ensure_writable_dir() {
+  local path="$1"
+  [[ -n "$path" ]] || return 1
+  mkdir -p "$path" 2>/dev/null || return 1
+  [[ -w "$path" ]]
+}
+
+export NPM_CONFIG_CACHE="${NPM_CONFIG_CACHE:-$HOME/.cache/npm}"
+export npm_config_cache="${npm_config_cache:-$NPM_CONFIG_CACHE}"
+export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$HOME/.cache/pip}"
+export PNPM_HOME="${PNPM_HOME:-$HOME/.local/share/pnpm}"
+export PNPM_STORE_DIR="${PNPM_STORE_DIR:-$HOME/.cache/pnpm/store}"
+export PATH="$PNPM_HOME:$PATH"
+
+if ! ensure_writable_dir "$NPM_CONFIG_CACHE"; then
+  export NPM_CONFIG_CACHE="$HOME/.cache/npm"
+  export npm_config_cache="$NPM_CONFIG_CACHE"
+  ensure_writable_dir "$NPM_CONFIG_CACHE" || true
+fi
+
+if ! ensure_writable_dir "$PIP_CACHE_DIR"; then
+  export PIP_CACHE_DIR="$HOME/.cache/pip"
+  ensure_writable_dir "$PIP_CACHE_DIR" || true
+fi
+
+if ! ensure_writable_dir "$PNPM_STORE_DIR"; then
+  export PNPM_STORE_DIR="$HOME/.cache/pnpm/store"
+  ensure_writable_dir "$PNPM_STORE_DIR" || true
+fi
+ensure_writable_dir "$PNPM_HOME" || true
+
+if command -v init-course-workspace >/dev/null 2>&1; then
+  init-course-workspace
+fi
+
+workspace_dir="${COURSE_WORKSPACE_DIR:-/home/agent/projects/workspace}"
+if [[ -d "${workspace_dir%/}/.venv/bin" ]]; then
+  export VIRTUAL_ENV="${workspace_dir%/}/.venv"
+  export PATH="${workspace_dir%/}/.venv/bin:$PATH"
+fi
+
+office_preview_cmd=""
+if command -v office-preview-server >/dev/null 2>&1; then
+  office_preview_cmd="office-preview-server"
+else
+  office_preview_cmd="$(antcode_find_pack_tool office-preview-server || true)"
+fi
+if [[ -n "$office_preview_cmd" ]]; then
+  "$office_preview_cmd" &
+fi
+
+exec opencode serve --hostname 0.0.0.0 --port 4096 "$@"

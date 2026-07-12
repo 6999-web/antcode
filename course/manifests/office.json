@@ -1,0 +1,6 @@
+{
+  "id": "office",
+  "kind": "optional-tools",
+  "version": "1",
+  "contents": ["scripts/office-preview-server"]
+}

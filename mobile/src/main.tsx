@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Sparkles,
   TerminalSquare,
+  Trash2,
   User,
   Users,
 } from 'lucide-react'
@@ -119,10 +120,10 @@ function MobileApp() {
   }, [workspaceId])
 
   React.useEffect(() => {
-    api('/api/auth/check')
-      .then(async () => {
-        setAuthed(true)
-        await load()
+    api<{ authenticated: boolean }>('/api/auth/check')
+      .then(async ({ authenticated }) => {
+        setAuthed(authenticated)
+        if (authenticated) await load()
       })
       .catch(() => setAuthed(false))
       .finally(() => setChecking(false))
@@ -241,12 +242,11 @@ function LoginScreen({ onLogin }: { onLogin: (email: string, password: string) =
 
   return (
     <div className="login-mobile">
-      <div className="login-hero" />
+      <div className="login-hero-frame">
+        <img className="login-hero" src="/antcode-login-hero.png" alt="AntCode 云端智能编程平台" />
+      </div>
       <form className="login-card" onSubmit={submit}>
-        <div className="login-tabs">
-          <span className="active">账号登录</span>
-          <span>验证码登录</span>
-        </div>
+        <div className="login-title">账号登录</div>
         <label>
           <User size={20} />
           <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="请输入用户名/手机号" />
@@ -259,16 +259,6 @@ function LoginScreen({ onLogin }: { onLogin: (email: string, password: string) =
         <button className="primary-button" disabled={loading || !email || !password}>
           {loading ? '登录中...' : '登 录'}
         </button>
-        <div className="login-alt">
-          <button type="button">
-            <ShieldCheck size={18} />
-            公安内网认证
-          </button>
-          <button type="button">
-            <User size={18} />
-            统一身份认证
-          </button>
-        </div>
       </form>
     </div>
   )
@@ -294,8 +284,8 @@ function HomeView({
 }) {
   return (
     <section className="view-stack">
-      <div className="hero-card">
-        <span className="sr-only">AntCode 云端智能编程平台</span>
+      <div className="hero-card home-hero-card">
+        <img className="home-hero-image" src="/antcode-login-hero.png" alt="AntCode 云端智能编程平台" />
       </div>
 
       <div className="workspace-select">
@@ -341,9 +331,14 @@ function WorkbenchView({
 }) {
   const [historyOpen, setHistoryOpen] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
+  const [autoRefreshing, setAutoRefreshing] = React.useState(false)
   const runningCount = sandboxes.filter((item) => item.status === 'running').length
   const pausedCount = sandboxes.filter((item) => item.status === 'paused').length
   const readyCount = sandboxes.filter((item) => item.opencode_url || item.openclaw_url || item.claudecode_url).length
+  const hasPendingSandbox = sandboxes.some((item) => (
+    ['creating', 'resuming', 'recovering', 'pausing', 'deleting'].includes(item.status)
+    || (item.status === 'running' && !item.opencode_url && !item.openclaw_url && !item.claudecode_url)
+  ))
   const recentSandboxes = React.useMemo(
     () => [...sandboxes].sort((a, b) => {
       const aTime = new Date(a.last_activity_at || a.created_at).getTime()
@@ -353,9 +348,38 @@ function WorkbenchView({
     [sandboxes],
   )
 
-  async function reload() {
+  const reload = React.useCallback(async () => {
     if (!workspaceId) return
     setSandboxes(await api<Sandbox[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/sandboxes`))
+  }, [workspaceId, setSandboxes])
+
+  React.useEffect(() => {
+    if (!workspaceId || !hasPendingSandbox) {
+      setAutoRefreshing(false)
+      return
+    }
+    setAutoRefreshing(true)
+    const timer = window.setInterval(() => {
+      void reload()
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [workspaceId, hasPendingSandbox, reload])
+
+  async function refreshUntilReady(targetId: string) {
+    setAutoRefreshing(true)
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1500))
+      try {
+        const latest = await api<Sandbox[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/sandboxes`)
+        setSandboxes(latest)
+        const target = latest.find((item) => item.id === targetId)
+        const hasUrl = Boolean(target?.opencode_url || target?.openclaw_url || target?.claudecode_url)
+        if (target && target.status === 'running' && hasUrl) break
+        if (target && ['paused', 'degraded', 'offline'].includes(target.status)) break
+      } catch {
+        break
+      }
+    }
   }
 
   async function createSandbox() {
@@ -365,7 +389,7 @@ function WorkbenchView({
     }
     setCreating(true)
     try {
-      await api<Sandbox>(`/api/workspaces/${encodeURIComponent(workspaceId)}/sandboxes`, {
+      const created = await api<Sandbox>(`/api/workspaces/${encodeURIComponent(workspaceId)}/sandboxes`, {
         method: 'POST',
         body: JSON.stringify({
           name: `手机端容器 ${new Date().toLocaleTimeString()}`,
@@ -374,6 +398,7 @@ function WorkbenchView({
         }),
       })
       await reload()
+      void refreshUntilReady(created.id)
       onNotice('容器已创建，默认启用多 Agent 协同配置')
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '创建失败')
@@ -384,10 +409,18 @@ function WorkbenchView({
 
   return (
     <section className="view-stack coding-page">
-      <button className="history-rail-button" type="button" onClick={() => setHistoryOpen(true)}>
-        <BookOpen size={18} />
-        <span>历史</span>
-      </button>
+      <div className="coding-mobile-toolbar">
+        <button className="history-rail-button" type="button" onClick={() => setHistoryOpen(true)}>
+          <BookOpen size={18} />
+          <span>历史</span>
+        </button>
+        {autoRefreshing ? (
+          <span className="auto-refresh-pill">
+            <RefreshCw size={13} />
+            自动刷新中
+          </span>
+        ) : null}
+      </div>
       {historyOpen ? (
         <div className="history-drawer-backdrop" onClick={() => setHistoryOpen(false)}>
           <aside className="history-drawer" onClick={(event) => event.stopPropagation()}>
@@ -459,9 +492,21 @@ function WorkbenchView({
 function SandboxCard({ sandbox, reload, onNotice }: { sandbox: Sandbox; reload: () => Promise<void>; onNotice: (message: string) => void }) {
   const [runs, setRuns] = React.useState<MultiAgentRun[]>([])
   const [goal, setGoal] = React.useState('请多个 Agent 并行分析当前项目，给出开发方案和风险点。')
+  const [actionPending, setActionPending] = React.useState(false)
+  const [deleteOpen, setDeleteOpen] = React.useState(false)
   const devURL = sandbox.opencode_url || sandbox.openclaw_url || sandbox.claudecode_url
   const isRunning = sandbox.status === 'running'
-  const statusText = isRunning ? '运行中' : sandbox.status === 'paused' ? '已暂停' : sandbox.status
+  const statusText = ({
+    creating: '创建中',
+    running: '运行中',
+    degraded: '环境异常',
+    pausing: '暂停中',
+    paused: '已暂停',
+    resuming: '启动中',
+    recovering: '恢复中',
+    deleting: '删除中',
+    offline: '节点离线',
+  } as Record<string, string>)[sandbox.status] || sandbox.status
 
   async function loadRuns() {
     try {
@@ -489,11 +534,29 @@ function SandboxCard({ sandbox, reload, onNotice }: { sandbox: Sandbox; reload: 
   }
 
   async function postAction(action: 'pause' | 'resume') {
+    setActionPending(true)
     try {
       await api(`/api/sandboxes/${sandbox.id}/${action}`, { method: 'POST' })
       await reload()
+      onNotice(action === 'pause' ? '暂停请求已提交' : '启动请求已提交')
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '操作失败')
+    } finally {
+      setActionPending(false)
+    }
+  }
+
+  async function deleteSandbox() {
+    setActionPending(true)
+    try {
+      await api(`/api/sandboxes/${sandbox.id}`, { method: 'DELETE' })
+      setDeleteOpen(false)
+      await reload()
+      onNotice(`已删除容器“${sandbox.name}”`)
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : '删除失败')
+    } finally {
+      setActionPending(false)
     }
   }
 
@@ -513,7 +576,7 @@ function SandboxCard({ sandbox, reload, onNotice }: { sandbox: Sandbox; reload: 
       </div>
 
       <div className="sandbox-actions coding-actions-grid">
-        {devURL ? (
+        {isRunning && devURL ? (
           <a className="primary-mini" href={devURL} target="_blank" rel="noreferrer">
             <TerminalSquare size={15} />
             进入编程
@@ -525,11 +588,23 @@ function SandboxCard({ sandbox, reload, onNotice }: { sandbox: Sandbox; reload: 
           </button>
         )}
         {sandbox.status === 'running' ? (
-          <button type="button" onClick={() => postAction('pause')}>暂停容器</button>
+          <button type="button" disabled={actionPending} onClick={() => postAction('pause')}>暂停容器</button>
+        ) : sandbox.status === 'paused' ? (
+          <button type="button" disabled={actionPending} onClick={() => postAction('resume')}>启动容器</button>
         ) : (
-          <button type="button" onClick={() => postAction('resume')}>启动容器</button>
+          <button type="button" disabled>{statusText}</button>
         )}
       </div>
+
+      <button
+        className="delete-sandbox-button"
+        type="button"
+        disabled={actionPending || sandbox.status === 'deleting'}
+        onClick={() => setDeleteOpen(true)}
+      >
+        <Trash2 size={15} />
+        删除容器
+      </button>
 
       <div className="agent-box coding-agent-panel">
         <div className="agent-head">
@@ -552,6 +627,21 @@ function SandboxCard({ sandbox, reload, onNotice }: { sandbox: Sandbox; reload: 
             ))}
         </div>
       </div>
+
+      {deleteOpen ? (
+        <div className="confirm-backdrop" onClick={() => !actionPending && setDeleteOpen(false)}>
+          <div className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby={`delete-${sandbox.id}`} onClick={(event) => event.stopPropagation()}>
+            <strong id={`delete-${sandbox.id}`}>删除容器</strong>
+            <p>确定删除“{sandbox.name}”吗？容器及其运行环境将被移除，此操作无法撤销。</p>
+            <div className="confirm-actions">
+              <button type="button" disabled={actionPending} onClick={() => setDeleteOpen(false)}>取消</button>
+              <button className="danger-button" type="button" disabled={actionPending} onClick={deleteSandbox}>
+                {actionPending ? '删除中...' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </article>
   )
 }

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+workspace="${COURSE_WORKSPACE_DIR:-/home/agent/projects/workspace}"
+marker="${workspace}/.antcode-active-pack.json"
+
+mkdir -p "$workspace"
+
+cat > "$marker" <<EOF
+{
+  "runtime_profile": "${ANTCODE_RUNTIME_PROFILE:-fullstack-pk}",
+  "deps_pack_ids": "${ANTCODE_DEPS_PACK_IDS:-fullstack-pk}",
+  "optional_tools": "${ANTCODE_OPTIONAL_TOOLS:-}",
+  "packs_root": "${ANTCODE_PACKS_ROOT:-}"
+}
+EOF

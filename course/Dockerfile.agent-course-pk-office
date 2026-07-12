@@ -1,0 +1,18 @@
+ARG BASE_COURSE_AGENT_IMAGE=agentserver-agent-course-pk:latest
+FROM ${BASE_COURSE_AGENT_IMAGE}
+
+USER root
+
+RUN sed -i 's|http://deb.debian.org|http://mirrors.cloud.tencent.com|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+      libreoffice \
+      fonts-noto-cjk \
+      fonts-noto-color-emoji \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY course/scripts/office-preview-server /usr/local/bin/office-preview-server
+
+RUN chmod +x /usr/local/bin/office-preview-server
+
+USER agent

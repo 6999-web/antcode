@@ -165,7 +165,7 @@ export function CreateSandboxModal({ workspaceId, onClose, onCreate, creating }:
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 px-4 py-2 sm:items-center sm:py-4"
       onPointerDown={(e) => {
         backdropPointerDown.current = e.target === e.currentTarget
       }}
@@ -176,7 +176,7 @@ export function CreateSandboxModal({ workspaceId, onClose, onCreate, creating }:
         backdropPointerDown.current = false
       }}
     >
-      <div className="console-modal-panel w-full max-w-2xl max-h-[calc(100vh-2rem)] overflow-y-auto overscroll-contain p-6 md:p-7" onClick={(e) => e.stopPropagation()}>
+      <div className="console-modal-panel w-full max-w-2xl max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain p-6 md:p-7" onClick={(e) => e.stopPropagation()}>
         <div className="mb-6 flex items-start justify-between gap-4">
           <div className="flex items-start gap-4">
             <div className="console-brand-mark h-14 w-14">
@@ -415,7 +415,7 @@ export function CreateSandboxModal({ workspaceId, onClose, onCreate, creating }:
             </div>
           )}
 
-          <div className="mt-2 flex justify-end gap-3">
+          <div className="sticky bottom-0 z-10 -mx-6 mt-2 flex justify-end gap-3 border-t border-[var(--border)] bg-[var(--card)]/95 px-6 py-3 backdrop-blur md:-mx-7 md:px-7">
             <button type="button" onClick={onClose} className={secondaryButtonClass}>
               取消
             </button>

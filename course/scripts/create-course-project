@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source /usr/local/lib/antcode-course-pack-lib.sh
+
+template="${1:-}"
+name="${2:-}"
+
+if [[ -z "$template" || -z "$name" ]]; then
+  echo "Usage: create-course-project <vite-react|fastapi|fullstack> <project-name>" >&2
+  exit 1
+fi
+
+course_root="$(antcode_course_root || true)"
+if [[ -z "$course_root" ]]; then
+  echo "No course dependency pack found. Checked /opt/antcode-course and ANTCODE_PACKS_ROOT." >&2
+  exit 1
+fi
+src="${course_root}/templates/${template}"
+dest="/home/agent/projects/${name}"
+
+if [[ ! -d "$src" ]]; then
+  echo "Unknown template: ${template}" >&2
+  exit 1
+fi
+
+if [[ -e "$dest" ]]; then
+  echo "Target already exists: ${dest}" >&2
+  exit 1
+fi
+
+cp -a "$src" "$dest"
+echo "Created ${dest}"

@@ -819,12 +819,16 @@ func (s *Server) registrationState() map[string]interface{} {
 }
 
 func (s *Server) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.Auth.ValidateRequest(r); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
+	_, authenticated := s.Auth.ValidateRequest(r)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	status := "unauthorized"
+	if authenticated {
+		status = "ok"
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"authenticated": authenticated,
+		"status":        status,
+	})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -2756,7 +2760,13 @@ func (s *Server) handleDeleteSandbox(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		switch sbx.Status {
-		case sbxstore.StatusRunning, sbxstore.StatusPausing, sbxstore.StatusResuming:
+		case sbxstore.StatusCreating,
+			sbxstore.StatusRunning,
+			sbxstore.StatusDegraded,
+			sbxstore.StatusPausing,
+			sbxstore.StatusResuming,
+			sbxstore.StatusRecovering,
+			sbxstore.StatusOffline:
 			if err := s.EnqueueArchiveJobAndWait(sbx, "manual-delete", sandboxArchiveWaitBefore); err != nil {
 				log.Printf("failed to process archive job for sandbox %s before delete; continuing delete: %v", id, err)
 			}

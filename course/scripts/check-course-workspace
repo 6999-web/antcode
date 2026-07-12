@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source /usr/local/lib/antcode-course-pack-lib.sh
+
+workspace="${COURSE_WORKSPACE_DIR:-/home/agent/projects/workspace}"
+course_root="$(antcode_course_root || true)"
+python_venv="$(antcode_pack_python_venv "$course_root" || antcode_python_venv_root "$course_root" || true)"
+
+cd "$workspace"
+
+echo "== workspace =="
+pwd
+if [[ -n "$course_root" ]]; then
+  echo "course_root=${course_root}"
+fi
+test -f package.json && echo "OK package.json" || { echo "MISS package.json"; exit 1; }
+test -f vite.config.js && echo "OK vite.config.js" || { echo "MISS vite.config.js"; exit 1; }
+test -e node_modules && echo "OK node_modules" || { echo "MISS node_modules"; exit 1; }
+if [[ -n "$python_venv" ]]; then
+  test -e .venv && echo "OK .venv" || { echo "MISS .venv"; exit 1; }
+fi
+test -f .course-env-ready && echo "OK .course-env-ready" || { echo "MISS .course-env-ready"; exit 1; }
+
+echo "== manifest checks =="
+manifest_check_count=0
+pack_dir=""
+while IFS= read -r pack_dir; do
+  [[ -n "$pack_dir" ]] || continue
+  while IFS=$'\t' read -r check_name check_type check_value; do
+    [[ -n "$check_name" && -n "$check_type" && -n "$check_value" ]] || continue
+    manifest_check_count=$((manifest_check_count + 1))
+    case "$check_type" in
+      path_exists)
+        if [[ -e "$workspace/$check_value" ]]; then
+          echo "OK ${check_name}"
+        else
+          echo "MISS ${check_name}: ${check_value}"
+          exit 1
+        fi
+        ;;
+      python_import)
+        python -c "import ${check_value}; print('OK ${check_name}')"
+        ;;
+      node_import)
+        node -e "import('${check_value}').then(()=>console.log('OK ${check_name}'))"
+        ;;
+    esac
+  done < <(antcode_manifest_health_checks "$pack_dir")
+done < <(antcode_selected_pack_dirs)
+
+echo "== node =="
+node -v
+npm -v
+npm config get registry
+
+echo "== frontend deps =="
+if [[ "$manifest_check_count" -eq 0 ]]; then
+  node -e "import('vue').then(()=>console.log('OK vue'))"
+  node -e "import('vite').then(()=>console.log('OK vite'))"
+  node -e "import('@vitejs/plugin-vue').then(()=>console.log('OK plugin-vue'))"
+  node -e "import('axios').then(()=>console.log('OK axios'))"
+  node -e "import('element-plus').then(()=>console.log('OK element-plus'))"
+  node -e "import('pinia').then(()=>console.log('OK pinia'))"
+  node -e "import('vue-router').then(()=>console.log('OK vue-router'))"
+fi
+
+if [[ -n "$python_venv" ]]; then
+  echo "== python =="
+  python --version
+  pip --version
+  uvicorn --version
+
+  if [[ "$manifest_check_count" -eq 0 ]]; then
+    echo "== python deps =="
+    python -c "import fastapi; print('OK fastapi')"
+    python -c "import uvicorn; print('OK uvicorn')"
+    python -c "import flask; print('OK flask')"
+    python -c "import requests; print('OK requests')"
+    python -c "import sqlalchemy; print('OK sqlalchemy')"
+  fi
+fi
+
+echo "== done =="

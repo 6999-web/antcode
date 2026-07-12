@@ -159,7 +159,9 @@ export async function register(email: string, password: string, name: string): P
 
 export async function checkAuth(): Promise<boolean> {
   const res = await fetch('/api/auth/check')
-  return res.ok
+  if (!res.ok) return false
+  const result = await res.json().catch(() => null) as { authenticated?: boolean; status?: string } | null
+  return result?.authenticated === true || result?.status === 'ok'
 }
 
 export async function getOIDCProviders(): Promise<{

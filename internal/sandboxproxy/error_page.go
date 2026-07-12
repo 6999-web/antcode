@@ -130,7 +130,7 @@ const errorPageTemplate = `<!DOCTYPE html>
   }
   .container {
     max-width: 680px;
-    width: 100%;
+    width: 100%%;
     padding: 2rem 2.2rem;
     background: linear-gradient(145deg, var(--panel), var(--panel-strong));
     border: 1px solid var(--border);

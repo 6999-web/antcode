@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source /usr/local/lib/antcode-course-pack-lib.sh
+
+workspace="${COURSE_WORKSPACE_DIR:-/home/agent/projects/workspace}"
+course_root="$(antcode_course_root || true)"
+if [[ -z "$course_root" ]]; then
+  echo "No course dependency pack found. Checked /opt/antcode-course and ANTCODE_PACKS_ROOT." >&2
+  exit 1
+fi
+source_dir="${course_root}/environments/workspace"
+requirements_file="${course_root}/python/requirements.txt"
+
+if [[ ! -d "$source_dir" ]]; then
+  echo "Course workspace environment missing: ${source_dir}" >&2
+  exit 1
+fi
+
+mkdir -p "$workspace"
+
+ensure_workspace_venv() {
+  local venv_dir="${workspace%/}/.venv"
+  local python_cmd marker
+
+  if [[ -L "$venv_dir" ]]; then
+    rm -f "$venv_dir"
+  fi
+
+  if [[ -x "$venv_dir/bin/python" && -x "$venv_dir/bin/pip" ]]; then
+    return 0
+  fi
+
+  if [[ -e "$venv_dir" ]]; then
+    echo "Workspace .venv exists but is not a valid Python virtual environment: ${venv_dir}" >&2
+    return 0
+  fi
+
+  python_cmd="$(antcode_python_cmd || true)"
+  if [[ -z "$python_cmd" ]]; then
+    echo "No system Python found; skip workspace venv creation." >&2
+    return 0
+  fi
+
+  "$python_cmd" -m venv "$venv_dir"
+  "$venv_dir/bin/python" -m pip config set global.index-url "${PIP_INDEX_URL:-https://mirrors.cloud.tencent.com/pypi/simple}" >/dev/null 2>&1 || true
+
+  marker="$venv_dir/.antcode-requirements-installed"
+  if [[ "${ANTCODE_AUTO_INSTALL_PYTHON_DEPS:-true}" == "true" && -f "$requirements_file" && ! -f "$marker" ]]; then
+    if "$venv_dir/bin/python" -m pip install -r "$requirements_file"; then
+      date -Iseconds > "$marker"
+    else
+      echo "Python dependency bootstrap failed; .venv is available, but some packages may need manual installation." >&2
+    fi
+  fi
+}
+
+pack_dir=""
+while IFS= read -r pack_dir; do
+  [[ -n "$pack_dir" ]] || continue
+  antcode_apply_pack_workspace_links "$workspace" "$pack_dir"
+done < <(antcode_selected_pack_dirs)
+
+if [[ ! -f "$workspace/package.json" ]]; then
+  cp "$source_dir/package.json" "$workspace/package.json"
+fi
+
+if [[ ! -f "$workspace/vite.config.js" ]]; then
+  cp "$source_dir/vite.config.js" "$workspace/vite.config.js"
+fi
+
+if [[ ! -e "$workspace/node_modules" ]]; then
+  ln -s "$source_dir/node_modules" "$workspace/node_modules"
+fi
+
+ensure_workspace_venv
+
+while IFS= read -r pack_dir; do
+  [[ -n "$pack_dir" ]] || continue
+  antcode_run_pack_init_hook "$pack_dir"
+done < <(antcode_selected_pack_dirs)
+
+if [[ ! -f "$workspace/.course-env-ready" ]]; then
+  cat > "$workspace/.course-env-ready" <<'EOF'
+Antcode course workspace is ready.
+
+Write your project code directly in this directory.
+
+Frontend:
+  create index.html, src/main.js, and src/App.vue, then run:
+  npm run dev -- --host 0.0.0.0 --port 5173
+
+Backend:
+  create main.py, then run:
+  uvicorn main:app --host 0.0.0.0 --port 8002
+EOF
+fi

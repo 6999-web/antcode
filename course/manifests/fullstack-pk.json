@@ -1,0 +1,33 @@
+{
+  "id": "fullstack-pk",
+  "runtime_profile": "fullstack-pk",
+  "kind": "deps-pack",
+  "version": "1",
+  "python_venv": "python-venv",
+  "init_hook": "scripts/fullstack-pk-init-hook",
+  "contents": ["environments", "python", "templates", "scripts"],
+  "workspace_links": [
+    {"source": "environments/workspace/package.json", "target": "package.json", "mode": "copy_if_missing"},
+    {"source": "environments/workspace/vite.config.js", "target": "vite.config.js", "mode": "copy_if_missing"},
+    {"source": "environments/workspace/node_modules", "target": "node_modules", "mode": "symlink_if_missing"}
+  ],
+  "health_checks": [
+    {"name": "package.json", "type": "path_exists", "path": "package.json"},
+    {"name": "vite.config.js", "type": "path_exists", "path": "vite.config.js"},
+    {"name": "node_modules", "type": "path_exists", "path": "node_modules"},
+    {"name": ".venv", "type": "path_exists", "path": ".venv"},
+    {"name": "active-pack-marker", "type": "path_exists", "path": ".antcode-active-pack.json"},
+    {"name": "vue", "type": "node_import", "module": "vue"},
+    {"name": "vite", "type": "node_import", "module": "vite"},
+    {"name": "plugin-vue", "type": "node_import", "module": "@vitejs/plugin-vue"},
+    {"name": "axios", "type": "node_import", "module": "axios"},
+    {"name": "element-plus", "type": "node_import", "module": "element-plus"},
+    {"name": "pinia", "type": "node_import", "module": "pinia"},
+    {"name": "vue-router", "type": "node_import", "module": "vue-router"},
+    {"name": "fastapi", "type": "python_import", "module": "fastapi"},
+    {"name": "uvicorn", "type": "python_import", "module": "uvicorn"},
+    {"name": "flask", "type": "python_import", "module": "flask"},
+    {"name": "requests", "type": "python_import", "module": "requests"},
+    {"name": "sqlalchemy", "type": "python_import", "module": "sqlalchemy"}
+  ]
+}

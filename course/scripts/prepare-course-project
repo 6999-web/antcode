@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source /usr/local/lib/antcode-course-pack-lib.sh
+
+kind="${1:-}"
+name="${2:-}"
+
+if [[ -z "$kind" || -z "$name" ]]; then
+  echo "Usage: prepare-course-project <vite-react|fastapi|fullstack> <project-name>" >&2
+  exit 1
+fi
+
+dest="/home/agent/projects/${name}"
+course_root="$(antcode_course_root || true)"
+python_venv="$(antcode_pack_python_venv "$course_root" || antcode_python_venv_root "$course_root" || true)"
+
+if [[ -z "$course_root" ]]; then
+  echo "No course dependency pack found. Checked /opt/antcode-course and ANTCODE_PACKS_ROOT." >&2
+  exit 1
+fi
+
+if [[ -e "$dest" ]]; then
+  echo "Target already exists: ${dest}" >&2
+  exit 1
+fi
+
+case "$kind" in
+  vite-react)
+    cp -a "${course_root}/environments/vite-react" "$dest"
+    ;;
+  fastapi)
+    mkdir -p "$dest"
+    if [[ -n "$python_venv" ]]; then
+      ln -sfn "$python_venv" "$dest/.venv"
+    fi
+    ;;
+  fullstack)
+    mkdir -p "$dest"
+    cp -a "${course_root}/environments/fullstack/frontend" "$dest/frontend"
+    mkdir -p "$dest/backend"
+    if [[ -n "$python_venv" ]]; then
+      ln -sfn "$python_venv" "$dest/backend/.venv"
+    fi
+    ;;
+  *)
+    echo "Unknown course project type: ${kind}" >&2
+    exit 1
+    ;;
+esac
+
+echo "Prepared empty ${kind} project at ${dest}"

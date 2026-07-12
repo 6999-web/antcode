@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+npm_cli=""
+for candidate in \
+  /usr/share/nodejs/npm/bin/npm-cli.js \
+  /usr/local/lib/node_modules/npm/bin/npm-cli.js
+do
+  if [[ -f "$candidate" ]]; then
+    npm_cli="$candidate"
+    break
+  fi
+done
+
+if [[ -z "$npm_cli" ]]; then
+  echo "Unable to locate npm-cli.js" >&2
+  exit 127
+fi
+
+if [[ "${1:-}" == "run" && "${2:-}" == "dev" && -f package.json ]] \
+  && grep -Eq '"dev"[[:space:]]*:[[:space:]]*"[^"]*vite' package.json; then
+  args_text=" $* "
+  if [[ "$args_text" != *" --host "* && "$args_text" != *" --hostname "* ]]; then
+    if [[ "$args_text" == *" -- "* ]]; then
+      set -- "$@" --host 0.0.0.0
+    else
+      set -- "$@" -- --host 0.0.0.0
+    fi
+    echo "AntCode: exposing Vite dev server with --host 0.0.0.0 for preview proxy." >&2
+  fi
+fi
+
+exec node "$npm_cli" "$@"

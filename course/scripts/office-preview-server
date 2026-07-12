@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+import hashlib
+import html
+import json
+import mimetypes
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+WORKSPACE = Path(os.environ.get("OFFICE_PREVIEW_WORKSPACE", "/home/agent/projects/workspace")).resolve()
+CACHE_DIR = Path(os.environ.get("OFFICE_PREVIEW_CACHE", str(WORKSPACE / ".office-preview-cache"))).resolve()
+HOST = os.environ.get("OFFICE_PREVIEW_HOST", "0.0.0.0")
+PORT = int(os.environ.get("OFFICE_PREVIEW_PORT", "8010"))
+PREVIEW_EXTENSIONS = {
+    ".ppt",
+    ".pptx",
+    ".odp",
+    ".doc",
+    ".docx",
+    ".odt",
+    ".xls",
+    ".xlsx",
+    ".ods",
+    ".pdf",
+    ".csv",
+    ".tsv",
+}
+PREVIEW_FORMATS = {"pdf", "html"}
+DIRECT_PDF_EXTENSIONS = {".pdf"}
+DELIMITED_EXTENSIONS = {".csv", ".tsv"}
+
+
+class PreviewError(Exception):
+    def __init__(self, code, message, status=400):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+def page(title, body, status=200):
+    content = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{html.escape(title)}</title>
+  <style>
+    body {{ margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111827; background: #f8fafc; }}
+    header {{ display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid #e5e7eb; background: #fff; }}
+    h1 {{ margin: 0; font-size: 18px; }}
+    main {{ padding: 18px 20px; }}
+    a {{ color: #0f766e; text-decoration: none; }}
+    a:hover {{ text-decoration: underline; }}
+    table {{ width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e5e7eb; }}
+    th, td {{ padding: 10px 12px; border-bottom: 1px solid #e5e7eb; text-align: left; vertical-align: top; }}
+    th {{ font-size: 12px; color: #6b7280; background: #f3f4f6; }}
+    code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+    .actions {{ display: flex; flex-wrap: wrap; gap: 10px; }}
+    .button {{ display: inline-flex; align-items: center; min-height: 30px; padding: 0 10px; border-radius: 6px; background: #111827; color: white; font-size: 13px; }}
+    .button.secondary {{ background: #e5e7eb; color: #111827; }}
+    .muted {{ color: #6b7280; }}
+    iframe {{ width: 100%; height: calc(100vh - 94px); border: 1px solid #e5e7eb; background: white; }}
+  </style>
+</head>
+<body>{body}</body>
+</html>"""
+    return status, content.encode("utf-8"), "text/html; charset=utf-8"
+
+
+def safe_rel_path(raw):
+    value = urllib.parse.unquote(raw or "").strip()
+    if not value:
+        raise PreviewError("file_missing", "missing file", 400)
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        candidate = WORKSPACE / candidate
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(WORKSPACE)
+    except ValueError:
+        raise PreviewError("forbidden", "file must be under workspace", 403)
+    if not resolved.is_file():
+        raise PreviewError("file_not_found", "file not found", 404)
+    return resolved
+
+
+def rel_display(path):
+    return str(path.relative_to(WORKSPACE))
+
+
+def file_url(endpoint, path, **params):
+    query = {"file": rel_display(path)}
+    query.update(params)
+    return f"{endpoint}?{urllib.parse.urlencode(query)}"
+
+
+def list_preview_files():
+    files = []
+    if not WORKSPACE.exists():
+        return files
+    for path in WORKSPACE.rglob("*"):
+        if ".office-preview-cache" in path.parts:
+            continue
+        if path.is_file() and path.suffix.lower() in PREVIEW_EXTENSIONS:
+            files.append(path)
+    return sorted(files, key=lambda p: rel_display(p).lower())
+
+
+def cache_key(path, fmt):
+    stat = path.stat()
+    raw = f"{path}|{stat.st_mtime_ns}|{stat.st_size}|{fmt}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
+def expected_output_name(path, fmt):
+    return path.with_suffix("." + fmt).name
+
+
+def convert_file(path, fmt):
+    if fmt not in PREVIEW_FORMATS:
+        raise PreviewError("unsupported_format", "unsupported preview format", 400)
+    if path.suffix.lower() in DELIMITED_EXTENSIONS:
+        raise PreviewError("unsupported_format", "CSV/TSV files are previewed by the AntCode table viewer", 415)
+    if fmt == "pdf" and path.suffix.lower() in DIRECT_PDF_EXTENSIONS:
+        return path
+    if fmt == "html" and path.suffix.lower() in DIRECT_PDF_EXTENSIONS:
+        raise PreviewError("unsupported_format", "PDF files are previewed directly; HTML conversion is not supported", 415)
+    if shutil.which("libreoffice") is None:
+        raise PreviewError("tool_missing", "libreoffice is not installed in this image", 503)
+
+    out_dir = CACHE_DIR / cache_key(path, fmt)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    expected = out_dir / expected_output_name(path, fmt)
+    if expected.exists() and expected.stat().st_size > 0:
+        return expected
+
+    for old in out_dir.iterdir():
+        if old.is_file():
+            old.unlink()
+
+    cmd = [
+        "libreoffice",
+        "--headless",
+        "--nologo",
+        "--nofirststartwizard",
+        "--convert-to",
+        fmt,
+        "--outdir",
+        str(out_dir),
+        str(path),
+    ]
+    env = os.environ.copy()
+    env.setdefault("HOME", "/home/agent")
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, timeout=120)
+    if result.returncode != 0:
+        raise PreviewError("conversion_failed", result.stdout.strip() or "libreoffice conversion failed", 500)
+    if expected.exists() and expected.stat().st_size > 0:
+        return expected
+
+    matches = sorted(out_dir.glob(f"*.{fmt}"))
+    if matches:
+        return matches[0]
+    raise PreviewError("conversion_failed", result.stdout.strip() or "converted file was not created", 500)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "OfficePreview/1.0"
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        try:
+            if parsed.path in ("", "/"):
+                self.respond_index()
+            elif parsed.path == "/preview":
+                self.respond_preview(parsed)
+            elif parsed.path == "/download":
+                self.respond_download(parsed)
+            elif parsed.path == "/converted":
+                self.respond_converted(parsed)
+            elif parsed.path == "/health":
+                self.respond_health()
+            else:
+                self.respond_error("not found", 404)
+        except PreviewError as exc:
+            self.respond_error(exc.message, exc.status, exc.code, parsed)
+        except Exception as exc:
+            self.respond_error(str(exc), 500, "internal_error", parsed)
+
+    def respond_health(self):
+        payload = {
+            "ok": True,
+            "libreoffice": shutil.which("libreoffice") is not None,
+            "formats": sorted(PREVIEW_FORMATS),
+            "extensions": sorted(PREVIEW_EXTENSIONS),
+            "workspace": str(WORKSPACE),
+        }
+        self.send_json(payload)
+
+    def respond_index(self):
+        rows = []
+        for path in list_preview_files():
+            stat = path.stat()
+            rel = html.escape(rel_display(path))
+            html_action = ""
+            pdf_action = ""
+            suffix = path.suffix.lower()
+            if suffix in DELIMITED_EXTENSIONS:
+                html_action = """<span class="muted">请在 AntCode 独立表格预览页查看</span>"""
+            else:
+                pdf_action = f"""<a class="button" href="{html.escape(file_url('/preview', path, format='pdf'))}">PDF 预览</a>"""
+            if suffix not in DIRECT_PDF_EXTENSIONS and suffix not in DELIMITED_EXTENSIONS:
+                html_action = f"""<a class="button secondary" href="{html.escape(file_url('/preview', path, format='html'))}">HTML 预览</a>"""
+            rows.append(f"""<tr>
+  <td><code>{rel}</code><div class="muted">{stat.st_size} bytes · {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(stat.st_mtime))}</div></td>
+  <td><div class="actions">
+    {pdf_action}
+    {html_action}
+    <a class="button secondary" href="{html.escape(file_url('/download', path))}">下载原文件</a>
+  </div></td>
+</tr>""")
+        if not rows:
+            rows.append("""<tr><td colspan="2" class="muted">当前 workspace 下没有 .pdf / .pptx / .xlsx / .docx / .csv 等可预览文件。</td></tr>""")
+        body = f"""<header><h1>文件预览</h1><div class="muted"><code>{html.escape(str(WORKSPACE))}</code></div></header>
+<main>
+  <table>
+    <thead><tr><th>文件</th><th>操作</th></tr></thead>
+    <tbody>{''.join(rows)}</tbody>
+  </table>
+</main>"""
+        self.send_page("文件预览", body)
+
+    def respond_preview(self, parsed):
+        query = urllib.parse.parse_qs(parsed.query)
+        path = safe_rel_path(query.get("file", [""])[0])
+        fmt = query.get("format", ["pdf"])[0].lower()
+        converted = convert_file(path, fmt)
+        converted_url = file_url("/converted", path, format=fmt)
+        download_url = file_url("/download", path)
+        title = rel_display(path)
+        if fmt == "pdf":
+            frame_src = converted_url
+        else:
+            frame_src = converted_url
+        body = f"""<header>
+  <div><h1>{html.escape(title)}</h1><div class="muted">{html.escape(fmt.upper())} 预览</div></div>
+  <div class="actions">
+    <a class="button secondary" href="/">文件列表</a>
+    <a class="button secondary" href="{html.escape(converted_url)}">打开预览文件</a>
+    <a class="button" href="{html.escape(download_url)}">下载原文件</a>
+  </div>
+</header>
+<main><iframe src="{html.escape(frame_src)}"></iframe></main>"""
+        self.send_page(title, body)
+
+    def respond_download(self, parsed):
+        query = urllib.parse.parse_qs(parsed.query)
+        path = safe_rel_path(query.get("file", [""])[0])
+        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        self.send_file(path, mime, attachment=True)
+
+    def respond_converted(self, parsed):
+        query = urllib.parse.parse_qs(parsed.query)
+        path = safe_rel_path(query.get("file", [""])[0])
+        fmt = query.get("format", ["pdf"])[0].lower()
+        converted = convert_file(path, fmt)
+        mime = "application/pdf" if fmt == "pdf" else "text/html; charset=utf-8"
+        self.send_file(converted, mime, attachment=False)
+
+    def respond_error(self, message, status=400, code="preview_error", parsed=None):
+        wants_json = False
+        if parsed is not None:
+            query = urllib.parse.parse_qs(parsed.query)
+            wants_json = query.get("response", [""])[0] == "json"
+        wants_json = wants_json or "application/json" in self.headers.get("Accept", "")
+        if wants_json:
+            self.send_json({"ok": False, "code": code, "error": message}, status)
+            return
+        body = f"""<header><h1>文件预览错误</h1></header>
+<main><p>{html.escape(message)}</p><p class="muted"><code>{html.escape(code)}</code></p><p><a class="button secondary" href="/">返回文件列表</a></p></main>"""
+        self.send_page("文件预览错误", body, status)
+
+    def send_page(self, title, body, status=200):
+        code, content, mime = page(title, body, status)
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def send_bytes(self, content, mime):
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def send_json(self, payload, status=200):
+        content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def send_file(self, path, mime, attachment=False):
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        if attachment:
+            quoted = urllib.parse.quote(path.name)
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quoted}")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("office-preview: " + fmt % args + "\n")
+
+
+def main():
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    os.chdir(str(WORKSPACE))
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"office-preview listening on http://{HOST}:{PORT}, workspace={WORKSPACE}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

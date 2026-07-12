@@ -566,6 +566,14 @@ button:disabled {
   color: var(--foreground) !important;
 }
 
+.theme-police .console-primary-button:disabled,
+.theme-police .console-primary-button:disabled *,
+.theme-police .admin-action-button-primary:disabled,
+.theme-police .admin-action-button-primary:disabled * {
+  color: #f2fbff !important;
+  opacity: .9 !important;
+}
+
 .admin-button-primary:disabled {
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.9);

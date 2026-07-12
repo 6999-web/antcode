@@ -1,0 +1,31 @@
+# syntax=docker.m.daocloud.io/docker/dockerfile:1.4
+ARG BASE_COURSE_AGENT_IMAGE=agentserver-agent-course:latest
+FROM ${BASE_COURSE_AGENT_IMAGE}
+
+USER root
+ENV PK_OPENCODE_UI_HOME=/opt/pk-opencode-ui \
+  SHELL=/bin/bash \
+  HOME=/home/agent \
+  USER=agent \
+  LOGNAME=agent \
+  PS1=\\u@\\h:\\w\\$ \
+  LANG=C.UTF-8 \
+  LC_ALL=C.UTF-8 \
+  LC_CTYPE=C.UTF-8
+
+COPY course/pk-opencode-webui/app-prefixable/dist /opt/pk-opencode-ui/dist
+COPY course/pk-opencode-webui/serve-ui.ts /opt/pk-opencode-ui/serve-ui.ts
+COPY course/pk-opencode-webui/shared /opt/shared
+COPY course/scripts/antcode-npm-wrapper /usr/local/bin/npm
+COPY course/scripts/init-course-workspace /usr/local/bin/init-course-workspace
+COPY course/scripts/course-tool-shim /usr/local/bin/course-tool-shim
+COPY course/scripts/course-entrypoint /usr/local/bin/course-entrypoint
+COPY course/scripts/start-pk-opencode /usr/local/bin/start-pk-opencode
+
+RUN chmod +x /usr/local/bin/npm /usr/local/bin/init-course-workspace /usr/local/bin/course-tool-shim /usr/local/bin/course-entrypoint /usr/local/bin/start-pk-opencode \
+  && if command -v usermod >/dev/null 2>&1; then usermod -s /bin/bash agent; else sed -i 's#^\(agent:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:\).*#\1/bin/bash#' /etc/passwd; fi \
+  && chown -R agent:agent /opt/pk-opencode-ui /opt/shared /usr/local/bin/npm /usr/local/bin/init-course-workspace /usr/local/bin/course-tool-shim /usr/local/bin/course-entrypoint /usr/local/bin/start-pk-opencode
+
+USER agent
+EXPOSE 3000 4096
+ENTRYPOINT ["start-pk-opencode"]
