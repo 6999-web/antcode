@@ -1,0 +1,19 @@
+# Build Go binary
+ARG REGISTRY_PREFIX=docker.m.daocloud.io
+FROM ${REGISTRY_PREFIX}/library/golang:1.26-trixie AS builder
+ENV GOPROXY=https://goproxy.cn,direct
+ENV GOSUMDB=sum.golang.google.cn
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o llmproxy ./cmd/llmproxy
+
+# Runtime image (minimal — no Docker CLI, no frontend)
+FROM ${REGISTRY_PREFIX}/library/debian:trixie-slim
+RUN sed -i 's|http://deb.debian.org|http://mirrors.cloud.tencent.com|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/llmproxy /usr/local/bin/llmproxy
+EXPOSE 8081
+ENTRYPOINT ["llmproxy"]

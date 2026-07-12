@@ -1,0 +1,49 @@
+# syntax=docker/dockerfile:1.4
+
+# Stage 1: Build the official opencode frontend. This remains available as a
+# fallback in the same image.
+ARG REGISTRY_PREFIX=docker.m.daocloud.io
+FROM ${REGISTRY_PREFIX}/oven/bun:1.3.10 AS opencode-frontend
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
+ENV ELECTRON_SKIP_DOWNLOAD=1
+WORKDIR /app
+COPY opencode/ ./
+RUN bun install
+RUN bun run --filter=@opencode-ai/app build
+
+# Stage 2: Build pk-opencode-webui from the repository-local additional
+# Docker build context named "pk_opencode_webui".
+FROM ${REGISTRY_PREFIX}/oven/bun:1.3.10 AS pk-opencode-frontend
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
+WORKDIR /pk
+COPY --from=pk_opencode_webui . ./
+RUN bun install
+RUN sed -i 's/target: "esnext"/target: ["chrome88", "edge88", "firefox78", "safari14"]/g' build.ts
+RUN sed -i 's|        navigate(`/${dirSlug()}/session/${id}`, { replace: true });|        // Delay navigation until after prompt_async is sent. Navigating here can remount the session page before the send request is issued in the embedded sandbox UI.|' src/pages/session.tsx \
+    && sed -i 's|      console.log("\\[Session\\] Prompt response:", promptRes);|      console.log("[Session] Prompt response:", promptRes);\\n      if (createdID) navigate(`/${dirSlug()}/session/${createdID}`, { replace: true });|' src/pages/session.tsx
+RUN NODE_ENV=production bun run build
+
+# Stage 3: Build Go binary with both frontend bundles embedded.
+FROM ${REGISTRY_PREFIX}/library/golang:1.26-trixie AS builder
+ENV GOPROXY=https://goproxy.cn,direct
+ENV GOSUMDB=sum.golang.google.cn
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=opencode-frontend /app/packages/app/dist ./opencodeweb/dist
+COPY --from=pk-opencode-frontend /pk/dist ./opencodeweb/dist-pk
+RUN CGO_ENABLED=0 go build -o sandboxproxy ./cmd/sandboxproxy
+
+# Stage 4: Runtime image.
+FROM ${REGISTRY_PREFIX}/library/debian:trixie-slim
+RUN sed -i 's|http://deb.debian.org|http://mirrors.cloud.tencent.com|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/sandboxproxy /usr/local/bin/sandboxproxy
+EXPOSE 8082
+ENTRYPOINT ["sandboxproxy"]

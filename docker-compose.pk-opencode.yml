@@ -1,0 +1,9 @@
+services:
+  sandboxproxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandboxproxy.pk
+      additional_contexts:
+        pk_opencode_webui: ./course/pk-opencode-webui/app-prefixable
+    environment:
+      OPENCODE_WEBUI: pk

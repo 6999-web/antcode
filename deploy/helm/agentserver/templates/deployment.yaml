@@ -1,0 +1,308 @@
+{{- if .Values.database }}
+{{- fail "\n\nDEPRECATED: 'database.url' has been removed in chart 0.11.0.\nUse 'postgresql.enabled: true' (default) for an internal PostgreSQL instance,\nor configure 'externalDatabase' for an external database.\nSee values.yaml for details." }}
+{{- end }}
+{{- if and (not .Values.postgresql.enabled) (not .Values.externalDatabase.existingSecret) (not .Values.externalDatabase.url) (not .Values.externalDatabase.host) }}
+{{- fail "\n\nNo database configured. Either:\n  1. Set postgresql.enabled=true (default) for an internal PostgreSQL instance\n  2. Set externalDatabase.url to a PostgreSQL connection string\n  3. Set externalDatabase.host (and user/password/database) for an external database\n  4. Set externalDatabase.existingSecret to an existing secret with a 'database-url' key" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      {{- if .Values.postgresql.enabled }}
+      initContainers:
+        - name: wait-for-postgresql
+          image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h {{ .Release.Name }}-postgresql -p 5432 -U {{ .Values.postgresql.auth.username }}; do
+                echo "Waiting for PostgreSQL to be ready..."
+                sleep 2
+              done
+      {{- end }}
+      containers:
+        - name: agentserver
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "--backend"
+            - "k8s"
+          ports:
+            - containerPort: 8080
+              protocol: TCP
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agentserver.databaseSecretName" . }}
+                  key: database-url
+            - name: SANDBOX_BACKEND
+              value: "k8s"
+            - name: QUOTA_MAX_WORKSPACES_PER_USER
+              value: {{ .Values.platform.defaultQuotas.userMaxWorkspaces | quote }}
+            - name: QUOTA_MAX_SANDBOXES_PER_WORKSPACE
+              value: {{ .Values.platform.defaultQuotas.workspaceMaxSandboxes | quote }}
+            - name: QUOTA_DEFAULT_SANDBOX_CPU
+              value: {{ .Values.platform.defaultQuotas.maxSandboxCpu | quote }}
+            - name: QUOTA_DEFAULT_SANDBOX_MEMORY
+              value: {{ .Values.platform.defaultQuotas.maxSandboxMemory | quote }}
+            - name: USER_DRIVE_SIZE
+              value: {{ .Values.platform.defaultQuotas.maxWorkspaceDriveSize | quote }}
+            - name: QUOTA_WS_MAX_TOTAL_CPU
+              value: {{ .Values.platform.defaultQuotas.workspaceMaxTotalCpu | quote }}
+            - name: QUOTA_WS_MAX_TOTAL_MEMORY
+              value: {{ .Values.platform.defaultQuotas.workspaceMaxTotalMemory | quote }}
+            - name: QUOTA_WS_MAX_IDLE_TIMEOUT
+              value: {{ .Values.platform.defaultQuotas.workspaceMaxIdleTimeout | quote }}
+            - name: PASSWORD_AUTH_ENABLED
+              value: {{ ternary "true" "false" .Values.platform.auth.password.enabled | quote }}
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secret
+                  key: anthropic-api-key
+            - name: ANTHROPIC_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secret
+                  key: anthropic-base-url
+            - name: ANTHROPIC_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secret
+                  key: anthropic-auth-token
+            - name: GOOGLE_GEMINI_BASE_URL
+              value: {{ printf "http://%s-llmproxy.%s.svc:%v" .Release.Name .Release.Namespace (int .Values.llmproxy.port) | quote }}
+            {{- /* Build OPENCODE_CONFIG_CONTENT with llmproxy baseURL merged in.
+                 Users can override baseURL via sandbox.opencode.config.provider.anthropic.options.baseURL */}}
+            {{- $llmproxyURL := printf "http://%s-llmproxy.%s.svc:%v/v1" .Release.Name .Release.Namespace (int .Values.llmproxy.port) }}
+            {{- $opcodeBase := deepCopy .Values.sandbox.opencode.config }}
+            {{- $proxyOpts := dict "baseURL" $llmproxyURL }}
+            {{- $proxyProvider := dict "options" $proxyOpts }}
+            {{- $providerBlock := dict "anthropic" $proxyProvider }}
+            {{- $existingProvider := default dict (get $opcodeBase "provider") }}
+            {{- $_ := set $opcodeBase "provider" (merge $existingProvider $providerBlock) }}
+            - name: OPENCODE_CONFIG_CONTENT
+              value: {{ $opcodeBase | toJson | quote }}
+            - name: AGENT_IMAGE
+              value: {{ .Values.sandbox.opencode.image | quote }}
+            {{- if .Values.sandbox.openclaw.image }}
+            - name: OPENCLAW_IMAGE
+              value: {{ .Values.sandbox.openclaw.image | quote }}
+            {{- end }}
+            - name: SESSION_STORAGE_SIZE
+              value: {{ .Values.sandbox.sessionStorageSize | quote }}
+            {{- if .Values.sandbox.sessionStorageClassName }}
+            - name: STORAGE_CLASS
+              value: {{ .Values.sandbox.sessionStorageClassName | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.workspaceStorageClassName }}
+            - name: USER_DRIVE_STORAGE_CLASS
+              value: {{ .Values.sandbox.workspaceStorageClassName | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.offlinePacks.pvcName }}
+            - name: OFFLINE_PACKS_PVC
+              value: {{ .Values.sandbox.offlinePacks.pvcName | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.offlinePacks.pvcSubPath }}
+            - name: OFFLINE_PACKS_PVC_SUBPATH
+              value: {{ .Values.sandbox.offlinePacks.pvcSubPath | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.offlinePacks.mountPath }}
+            - name: OFFLINE_PACKS_MOUNT_PATH
+              value: {{ .Values.sandbox.offlinePacks.mountPath | quote }}
+            {{- end }}
+            - name: SANDBOX_NAMESPACE_PREFIX
+              value: {{ .Values.sandbox.namespacePrefix | default "agent-ws" | quote }}
+            - name: AGENTSERVER_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: NETWORKPOLICY_ENABLED
+              value: {{ .Values.sandbox.networkPolicy.enabled | default false | quote }}
+            {{- if .Values.sandbox.networkPolicy.denyCIDRs }}
+            - name: NETWORKPOLICY_DENY_CIDRS
+              value: {{ join "," .Values.sandbox.networkPolicy.denyCIDRs | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.opencode.runtimeClassName }}
+            - name: RUNTIME_CLASS
+              value: {{ .Values.sandbox.opencode.runtimeClassName | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.openclaw.runtimeClassName }}
+            - name: OPENCLAW_RUNTIME_CLASS
+              value: {{ .Values.sandbox.openclaw.runtimeClassName | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.openclaw.weixinEnabled }}
+            - name: OPENCLAW_WEIXIN_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if .Values.sandbox.claudecode.image }}
+            - name: CLAUDECODE_IMAGE
+              value: {{ .Values.sandbox.claudecode.image | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.claudecode.runtimeClassName }}
+            - name: CLAUDECODE_RUNTIME_CLASS
+              value: {{ .Values.sandbox.claudecode.runtimeClassName | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.claudecode.image }}
+            - name: AGENTSERVER_INTERNAL_URL
+              value: {{ printf "http://%s.%s.svc:%v" .Release.Name .Release.Namespace (int .Values.service.port) | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.nanoclaw.image }}
+            - name: NANOCLAW_IMAGE
+              value: {{ .Values.sandbox.nanoclaw.image | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.nanoclaw.runtimeClassName }}
+            - name: NANOCLAW_RUNTIME_CLASS
+              value: {{ .Values.sandbox.nanoclaw.runtimeClassName | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.nanoclaw.weixinEnabled }}
+            - name: NANOCLAW_WEIXIN_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if .Values.sandbox.nanoclaw.model }}
+            - name: NANOCLAW_MODEL
+              value: {{ .Values.sandbox.nanoclaw.model | quote }}
+            {{- end }}
+            {{- if .Values.sandbox.nanoclaw.bridgeBaseUrl }}
+            - name: NANOCLAW_BRIDGE_BASE_URL
+              value: {{ .Values.sandbox.nanoclaw.bridgeBaseUrl | quote }}
+            {{- else if .Values.sandbox.nanoclaw.image }}
+            - name: NANOCLAW_BRIDGE_BASE_URL
+              value: {{ printf "http://%s-imbridge.%s.svc:%v" .Release.Name .Release.Namespace (int .Values.imbridge.port) | quote }}
+            {{- end }}
+            - name: IMBRIDGE_URL
+              value: {{ printf "http://%s-imbridge.%s.svc:%v" .Release.Name .Release.Namespace (int .Values.imbridge.port) | quote }}
+            - name: LLMPROXY_URL
+              value: {{ printf "http://%s-llmproxy.%s.svc:%v" .Release.Name .Release.Namespace (int .Values.llmproxy.port) | quote }}
+            - name: MEMORY_SUMMARY_MODEL
+              value: {{ .Values.memory.summaryModel | quote }}
+            {{- if and .Values.platform.domain (or .Values.platform.auth.oidc.github.enabled .Values.platform.auth.oidc.generic.enabled) }}
+            - name: OIDC_REDIRECT_BASE_URL
+              value: {{ printf "https://%s" .Values.platform.domain | quote }}
+            {{- end }}
+            {{- if .Values.platform.auth.oidc.github.enabled }}
+            - name: GITHUB_CLIENT_ID
+              value: {{ .Values.platform.auth.oidc.github.clientId | quote }}
+            - name: GITHUB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secret
+                  key: github-client-secret
+            {{- if .Values.platform.auth.oidc.github.redirectBaseUrl }}
+            - name: GITHUB_REDIRECT_BASE_URL
+              value: {{ .Values.platform.auth.oidc.github.redirectBaseUrl | quote }}
+            {{- end }}
+            {{- if .Values.platform.auth.oidc.github.allowedDomains }}
+            - name: GITHUB_ALLOWED_DOMAINS
+              value: {{ .Values.platform.auth.oidc.github.allowedDomains | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.platform.auth.oidc.generic.allowedDomains }}
+            - name: OIDC_ALLOWED_DOMAINS
+              value: {{ .Values.platform.auth.oidc.generic.allowedDomains | quote }}
+            {{- end }}
+            {{- if .Values.modelserver.enabled }}
+            - name: MODELSERVER_OAUTH_CLIENT_ID
+              value: {{ .Values.modelserver.oauth.clientId | quote }}
+            - name: MODELSERVER_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secret
+                  key: modelserver-oauth-client-secret
+            - name: MODELSERVER_OAUTH_AUTH_URL
+              value: {{ .Values.modelserver.oauth.authUrl | quote }}
+            - name: MODELSERVER_OAUTH_TOKEN_URL
+              value: {{ .Values.modelserver.oauth.tokenUrl | quote }}
+            - name: MODELSERVER_OAUTH_INTROSPECT_URL
+              value: {{ .Values.modelserver.oauth.introspectUrl | quote }}
+            - name: MODELSERVER_OAUTH_REDIRECT_URI
+              value: {{ default (printf "https://%s/api/auth/modelserver/callback" .Values.platform.domain) .Values.modelserver.oauth.redirectUri | quote }}
+            - name: MODELSERVER_PROXY_URL
+              value: {{ .Values.modelserver.proxyUrl | quote }}
+            {{- end }}
+            {{- if .Values.hydra.enabled }}
+            - name: HYDRA_ADMIN_URL
+              value: {{ printf "http://%s-hydra-admin:%v" .Release.Name (int .Values.hydra.adminPort) | quote }}
+            - name: HYDRA_PUBLIC_URL
+              value: {{ printf "http://%s-hydra-public:%v" .Release.Name (int .Values.hydra.publicPort) | quote }}
+            {{- end }}
+            {{- if .Values.platform.auth.oidc.generic.enabled }}
+            - name: OIDC_ISSUER_URL
+              value: {{ .Values.platform.auth.oidc.generic.issuerUrl | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.platform.auth.oidc.generic.clientId | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secret
+                  key: oidc-client-secret
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+{{- if not .Values.externalDatabase.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-secret
+type: Opaque
+stringData:
+  database-url: {{ include "agentserver.databaseUrl" . | quote }}
+  anthropic-api-key: {{ .Values.models.anthropicApiKey | quote }}
+  anthropic-base-url: {{ .Values.models.anthropicBaseUrl | quote }}
+  anthropic-auth-token: {{ .Values.models.anthropicAuthToken | quote }}
+  gemini-api-key: {{ .Values.models.geminiApiKey | quote }}
+  {{- if .Values.platform.auth.oidc.github.enabled }}
+  github-client-secret: {{ .Values.platform.auth.oidc.github.clientSecret | quote }}
+  {{- end }}
+  {{- if .Values.platform.auth.oidc.generic.enabled }}
+  oidc-client-secret: {{ .Values.platform.auth.oidc.generic.clientSecret | quote }}
+  {{- end }}
+  {{- if .Values.modelserver.enabled }}
+  modelserver-oauth-client-secret: {{ .Values.modelserver.oauth.clientSecret | quote }}
+  {{- end }}
+{{- else }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-secret
+type: Opaque
+stringData:
+  anthropic-api-key: {{ .Values.models.anthropicApiKey | quote }}
+  anthropic-base-url: {{ .Values.models.anthropicBaseUrl | quote }}
+  anthropic-auth-token: {{ .Values.models.anthropicAuthToken | quote }}
+  gemini-api-key: {{ .Values.models.geminiApiKey | quote }}
+  {{- if .Values.platform.auth.oidc.github.enabled }}
+  github-client-secret: {{ .Values.platform.auth.oidc.github.clientSecret | quote }}
+  {{- end }}
+  {{- if .Values.platform.auth.oidc.generic.enabled }}
+  oidc-client-secret: {{ .Values.platform.auth.oidc.generic.clientSecret | quote }}
+  {{- end }}
+  {{- if .Values.modelserver.enabled }}
+  modelserver-oauth-client-secret: {{ .Values.modelserver.oauth.clientSecret | quote }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,13 @@
+sandbox_server_url: "http://81.70.202.191:8080"
+llmproxy_base_url: "http://81.70.202.191:8081/v1"
+agent_image: "agentserver-agent-course-pk:latest"
+node_image: "agentserver-sandboxnode:latest"
+offline_packs_root: "/opt/antcode/packs"
+offline_packs_mount: "/opt/antcode/packs"
+opencode_webui: "pk"
+publish_port_default: 8090
+sandbox_node_capacity_cpu_default: 4000
+sandbox_node_capacity_memory_default: 4294967296
+remote_base_dir: "/opt/agentserver-node"
+node_package_local: "{{ inventory_dir }}/../packages/agentserver-node-offline.tar.gz"
+opencode_config_content: '{"provider":{"anthropic":{"options":{"baseURL":"http://81.70.202.191:8081/v1"}}}}'

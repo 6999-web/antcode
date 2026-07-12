@@ -1,0 +1,557 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+type Sandbox struct {
+	ID                   string
+	WorkspaceID          string
+	Name                 string
+	Type                 string
+	Status               string
+	IsLocal              bool
+	ShortID              sql.NullString
+	SandboxName          sql.NullString
+	PodIP                sql.NullString
+	ProxyToken           sql.NullString
+	OpencodeToken        sql.NullString
+	OpenclawToken        sql.NullString
+	TunnelToken          sql.NullString
+	NanoclawBridgeSecret sql.NullString
+	NodeID               sql.NullString
+	RuntimeHost          sql.NullString
+	RuntimePort          sql.NullInt64
+	LastActivityAt       sql.NullTime
+	CreatedAt            time.Time
+	PausedAt             sql.NullTime
+	LastHeartbeatAt      sql.NullTime
+	CPU                  *int
+	Memory               *int64
+	IdleTimeout          *int
+	Metadata             json.RawMessage
+}
+
+func (db *DB) CreateSandbox(id, workspaceID, name, sandboxType, sandboxName, opencodeToken, proxyToken, openclawToken, shortID string, cpu int, memory int64, idleTimeout *int, metadata json.RawMessage) error {
+	if len(metadata) == 0 {
+		metadata = json.RawMessage("{}")
+	}
+	_, err := db.Exec(
+		`INSERT INTO sandboxes (id, workspace_id, name, type, status, sandbox_name, proxy_token, opencode_token, openclaw_token, short_id, last_activity_at, cpu, memory, idle_timeout, metadata)
+		 VALUES ($1, $2, $3, $4, 'creating', $5, $6, $7, $8, $9, NOW(), $10, $11, $12, $13)`,
+		id, workspaceID, name, sandboxType, sandboxName, proxyToken, nullIfEmpty(opencodeToken), nullIfEmpty(openclawToken), nullIfEmpty(shortID), cpu, memory, idleTimeout, metadata,
+	)
+	if err != nil {
+		return fmt.Errorf("create sandbox: %w", err)
+	}
+	return nil
+}
+
+// sandboxColumns is the list of columns selected for sandbox queries.
+const sandboxColumns = `id, workspace_id, name, type, status, is_local, short_id, sandbox_name, pod_ip, proxy_token, opencode_token, openclaw_token, tunnel_token, last_activity_at, created_at, paused_at, last_heartbeat_at, cpu, memory, idle_timeout, nanoclaw_bridge_secret, node_id, runtime_host, runtime_port, metadata`
+
+func scanSandbox(scanner interface{ Scan(...interface{}) error }) (*Sandbox, error) {
+	s := &Sandbox{}
+	err := scanner.Scan(&s.ID, &s.WorkspaceID, &s.Name, &s.Type, &s.Status, &s.IsLocal, &s.ShortID, &s.SandboxName, &s.PodIP, &s.ProxyToken, &s.OpencodeToken, &s.OpenclawToken, &s.TunnelToken, &s.LastActivityAt, &s.CreatedAt, &s.PausedAt, &s.LastHeartbeatAt, &s.CPU, &s.Memory, &s.IdleTimeout, &s.NanoclawBridgeSecret, &s.NodeID, &s.RuntimeHost, &s.RuntimePort, &s.Metadata)
+	return s, err
+}
+
+func (db *DB) GetSandbox(id string) (*Sandbox, error) {
+	s, err := scanSandbox(db.QueryRow(
+		`SELECT `+sandboxColumns+` FROM sandboxes WHERE id = $1`, id,
+	))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get sandbox: %w", err)
+	}
+	return s, nil
+}
+
+func (db *DB) GetSandboxByShortID(shortID string) (*Sandbox, error) {
+	s, err := scanSandbox(db.QueryRow(
+		`SELECT `+sandboxColumns+` FROM sandboxes WHERE LOWER(short_id) = LOWER($1)`, shortID,
+	))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get sandbox by short id: %w", err)
+	}
+	return s, nil
+}
+
+func (db *DB) ListSandboxesByWorkspace(workspaceID string) ([]*Sandbox, error) {
+	rows, err := db.Query(
+		`SELECT `+sandboxColumns+` FROM sandboxes WHERE workspace_id = $1 ORDER BY created_at ASC`,
+		workspaceID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list sandboxes: %w", err)
+	}
+	defer rows.Close()
+
+	var sandboxes []*Sandbox
+	for rows.Next() {
+		s, err := scanSandbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan sandbox: %w", err)
+		}
+		sandboxes = append(sandboxes, s)
+	}
+	return sandboxes, rows.Err()
+}
+
+func (db *DB) ListSandboxesByUser(userID string) ([]*Sandbox, error) {
+	rows, err := db.Query(
+		`SELECT `+sandboxColumns+`
+		 FROM sandboxes
+		 WHERE metadata->>'user_id' = $1
+		 ORDER BY created_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list sandboxes by user: %w", err)
+	}
+	defer rows.Close()
+
+	var sandboxes []*Sandbox
+	for rows.Next() {
+		s, err := scanSandbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan sandbox: %w", err)
+		}
+		sandboxes = append(sandboxes, s)
+	}
+	return sandboxes, rows.Err()
+}
+
+func (db *DB) DeleteSandbox(id string) error {
+	_, err := db.Exec("DELETE FROM sandboxes WHERE id = $1", id)
+	if err != nil {
+		return fmt.Errorf("delete sandbox: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) UpdateSandboxName(id, name string) error {
+	_, err := db.Exec("UPDATE sandboxes SET name = $2 WHERE id = $1", id, name)
+	if err != nil {
+		return fmt.Errorf("update sandbox name: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) UpdateSandboxStatus(id, status string) error {
+	var query string
+	switch status {
+	case "paused":
+		query = "UPDATE sandboxes SET status = $2, paused_at = NOW() WHERE id = $1"
+	case "running":
+		query = "UPDATE sandboxes SET status = $2, paused_at = NULL WHERE id = $1"
+	default:
+		query = "UPDATE sandboxes SET status = $2 WHERE id = $1"
+	}
+	_, err := db.Exec(query, id, status)
+	if err != nil {
+		return fmt.Errorf("update sandbox status: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) UpdateSandboxActivity(id string) error {
+	_, err := db.Exec("UPDATE sandboxes SET last_activity_at = NOW() WHERE id = $1", id)
+	if err != nil {
+		return fmt.Errorf("update sandbox activity: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) UpdateSandboxPodIP(id, podIP string) error {
+	var err error
+	if podIP == "" {
+		_, err = db.Exec("UPDATE sandboxes SET pod_ip = NULL WHERE id = $1", id)
+	} else {
+		_, err = db.Exec("UPDATE sandboxes SET pod_ip = $2 WHERE id = $1", id, podIP)
+	}
+	if err != nil {
+		return fmt.Errorf("update sandbox pod ip: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) UpdateSandboxSandboxName(id, sandboxName string) error {
+	_, err := db.Exec("UPDATE sandboxes SET sandbox_name = $2 WHERE id = $1", id, sandboxName)
+	if err != nil {
+		return fmt.Errorf("update sandbox sandbox name: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) ListIdleSandboxes(defaultTimeoutSeconds int) ([]*Sandbox, error) {
+	rows, err := db.Query(
+		`SELECT `+sandboxColumns+`
+		 FROM sandboxes
+		 WHERE status = 'running' AND is_local = FALSE
+		   AND COALESCE(idle_timeout, $1) > 0
+		   AND last_activity_at < NOW() - (COALESCE(idle_timeout, $1) || ' seconds')::interval`,
+		defaultTimeoutSeconds,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list idle sandboxes: %w", err)
+	}
+	defer rows.Close()
+
+	var sandboxes []*Sandbox
+	for rows.Next() {
+		s, err := scanSandbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan idle sandbox: %w", err)
+		}
+		sandboxes = append(sandboxes, s)
+	}
+	return sandboxes, rows.Err()
+}
+
+func (db *DB) ListAllActiveSandboxNames() ([]string, error) {
+	rows, err := db.Query(
+		`SELECT sandbox_name FROM sandboxes WHERE sandbox_name IS NOT NULL AND status != 'deleting'`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active sandbox names: %w", err)
+	}
+	defer rows.Close()
+
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scan sandbox name: %w", err)
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
+func (db *DB) UpdateSandboxRuntime(id, nodeID, runtimeHost string, runtimePort int) error {
+	_, err := db.Exec(
+		`UPDATE sandboxes
+		 SET node_id = $2, runtime_host = $3, runtime_port = $4
+		 WHERE id = $1`,
+		id, nullIfEmpty(nodeID), nullIfEmpty(runtimeHost), nullIntIfZero(runtimePort),
+	)
+	if err != nil {
+		return fmt.Errorf("update sandbox runtime: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) UpdateSandboxMetadata(id string, metadata json.RawMessage) error {
+	metadata = sanitizeJSONRawMessage(metadata)
+	_, err := db.Exec(
+		`UPDATE sandboxes
+		 SET metadata = $2
+		 WHERE id = $1`,
+		id, metadata,
+	)
+	if err != nil {
+		return fmt.Errorf("update sandbox metadata: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) MergeSandboxMetadata(id string, patch map[string]interface{}) error {
+	if len(patch) == 0 {
+		return nil
+	}
+	current, err := db.GetSandbox(id)
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		return fmt.Errorf("sandbox %s not found", id)
+	}
+	merged := map[string]interface{}{}
+	if len(current.Metadata) > 0 {
+		_ = json.Unmarshal(current.Metadata, &merged)
+	}
+	for key, value := range patch {
+		if value == nil {
+			delete(merged, key)
+			continue
+		}
+		merged[key] = value
+	}
+	payload, err := json.Marshal(merged)
+	if err != nil {
+		return fmt.Errorf("merge sandbox metadata: %w", err)
+	}
+	return db.UpdateSandboxMetadata(id, payload)
+}
+
+func (db *DB) ListAllActiveSandboxIDs() ([]string, error) {
+	rows, err := db.Query(
+		`SELECT id FROM sandboxes WHERE status != 'deleting'`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active sandbox ids: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan sandbox id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (db *DB) ListSandboxesByStatuses(statuses ...string) ([]*Sandbox, error) {
+	filtered := make([]string, 0, len(statuses))
+	for _, status := range statuses {
+		if strings.TrimSpace(status) != "" {
+			filtered = append(filtered, strings.TrimSpace(status))
+		}
+	}
+	if len(filtered) == 0 {
+		return nil, nil
+	}
+
+	placeholders := make([]string, 0, len(filtered))
+	args := make([]interface{}, 0, len(filtered))
+	for i, status := range filtered {
+		placeholders = append(placeholders, fmt.Sprintf("$%d", i+1))
+		args = append(args, status)
+	}
+
+	rows, err := db.Query(
+		`SELECT `+sandboxColumns+` FROM sandboxes WHERE status IN (`+strings.Join(placeholders, ", ")+`) ORDER BY created_at ASC`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list sandboxes by statuses: %w", err)
+	}
+	defer rows.Close()
+
+	var sandboxes []*Sandbox
+	for rows.Next() {
+		s, err := scanSandbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan sandbox: %w", err)
+		}
+		sandboxes = append(sandboxes, s)
+	}
+	return sandboxes, rows.Err()
+}
+
+func (db *DB) ListSandboxesByNodeAndStatuses(nodeID string, statuses ...string) ([]*Sandbox, error) {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return nil, nil
+	}
+	filtered := make([]string, 0, len(statuses))
+	for _, status := range statuses {
+		if strings.TrimSpace(status) != "" {
+			filtered = append(filtered, strings.TrimSpace(status))
+		}
+	}
+	args := []interface{}{nodeID}
+	query := `SELECT ` + sandboxColumns + ` FROM sandboxes WHERE node_id = $1`
+	if len(filtered) > 0 {
+		placeholders := make([]string, 0, len(filtered))
+		for i, status := range filtered {
+			placeholders = append(placeholders, fmt.Sprintf("$%d", i+2))
+			args = append(args, status)
+		}
+		query += ` AND status IN (` + strings.Join(placeholders, ", ") + `)`
+	}
+	query += ` ORDER BY created_at ASC`
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list sandboxes by node and statuses: %w", err)
+	}
+	defer rows.Close()
+
+	var sandboxes []*Sandbox
+	for rows.Next() {
+		s, err := scanSandbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan sandbox: %w", err)
+		}
+		sandboxes = append(sandboxes, s)
+	}
+	return sandboxes, rows.Err()
+}
+
+func (db *DB) GetSandboxByProxyToken(proxyToken string) (*Sandbox, error) {
+	s, err := scanSandbox(db.QueryRow(
+		`SELECT `+sandboxColumns+` FROM sandboxes WHERE proxy_token = $1`, proxyToken,
+	))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get sandbox by proxy token: %w", err)
+	}
+	return s, nil
+}
+
+// GetSandboxByAnyToken looks up a sandbox by proxy_token first, then tunnel_token.
+// This allows local agents (which only have tunnel_token) to authenticate
+// against HTTP APIs, mirroring CC's pattern where a single OAuth token
+// is used for both session creation and worker JWT exchange.
+func (db *DB) GetSandboxByAnyToken(token string) (*Sandbox, error) {
+	s, err := db.GetSandboxByProxyToken(token)
+	if err != nil {
+		return nil, err
+	}
+	if s != nil {
+		return s, nil
+	}
+	// Fallback: try tunnel_token.
+	s, err = scanSandbox(db.QueryRow(
+		`SELECT `+sandboxColumns+` FROM sandboxes WHERE tunnel_token = $1`, token,
+	))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get sandbox by tunnel token: %w", err)
+	}
+	return s, nil
+}
+
+func nullIfEmpty(s string) interface{} {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nullIntIfZero(n int) interface{} {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+// CreateLocalSandbox inserts a local agent sandbox with is_local=true.
+func (db *DB) CreateLocalSandbox(id, workspaceID, name, sandboxType, opencodeToken, proxyToken, tunnelToken, shortID string) error {
+	_, err := db.Exec(
+		`INSERT INTO sandboxes (id, workspace_id, name, type, status, is_local, opencode_token, proxy_token, tunnel_token, short_id, last_activity_at, last_heartbeat_at)
+		 VALUES ($1, $2, $3, $4, 'running', TRUE, $5, $6, $7, $8, NOW(), NOW())`,
+		id, workspaceID, name, sandboxType, opencodeToken, proxyToken, tunnelToken, nullIfEmpty(shortID),
+	)
+	if err != nil {
+		return fmt.Errorf("create local sandbox: %w", err)
+	}
+	return nil
+}
+
+// UpdateSandboxHeartbeat updates the last_heartbeat_at timestamp.
+func (db *DB) UpdateSandboxHeartbeat(id string) error {
+	_, err := db.Exec("UPDATE sandboxes SET last_heartbeat_at = NOW() WHERE id = $1", id)
+	if err != nil {
+		return fmt.Errorf("update sandbox heartbeat: %w", err)
+	}
+	return nil
+}
+
+// GetSandboxByTunnelToken finds a local sandbox by its tunnel token.
+func (db *DB) GetSandboxByTunnelToken(sandboxID, tunnelToken string) (*Sandbox, error) {
+	s, err := scanSandbox(db.QueryRow(
+		`SELECT `+sandboxColumns+` FROM sandboxes WHERE id = $1 AND tunnel_token = $2 AND is_local = TRUE`,
+		sandboxID, tunnelToken,
+	))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get sandbox by tunnel token: %w", err)
+	}
+	return s, nil
+}
+
+// --- Agent Registration Codes ---
+
+type AgentRegistrationCode struct {
+	Code        string
+	UserID      string
+	WorkspaceID string
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+	Used        bool
+}
+
+// CreateAgentRegistrationCode inserts a new one-time registration code.
+func (db *DB) CreateAgentRegistrationCode(code, userID, workspaceID string, expiresAt time.Time) error {
+	_, err := db.Exec(
+		`INSERT INTO agent_registration_codes (code, user_id, workspace_id, expires_at)
+		 VALUES ($1, $2, $3, $4)`,
+		code, userID, workspaceID, expiresAt,
+	)
+	if err != nil {
+		return fmt.Errorf("create agent registration code: %w", err)
+	}
+	return nil
+}
+
+// ConsumeAgentRegistrationCode atomically validates and marks a code as used.
+// Returns the code record if valid, nil if not found/expired/used.
+func (db *DB) ConsumeAgentRegistrationCode(code string) (*AgentRegistrationCode, error) {
+	arc := &AgentRegistrationCode{}
+	err := db.QueryRow(
+		`UPDATE agent_registration_codes
+		 SET used = TRUE
+		 WHERE code = $1 AND used = FALSE AND expires_at > NOW()
+		 RETURNING code, user_id, workspace_id, created_at, expires_at, used`,
+		code,
+	).Scan(&arc.Code, &arc.UserID, &arc.WorkspaceID, &arc.CreatedAt, &arc.ExpiresAt, &arc.Used)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("consume agent registration code: %w", err)
+	}
+	return arc, nil
+}
+
+// UpdateSandboxNanoclawBridgeSecret stores the bridge secret for a nanoclaw sandbox.
+func (db *DB) UpdateSandboxNanoclawBridgeSecret(id, secret string) error {
+	_, err := db.Exec(
+		`UPDATE sandboxes SET nanoclaw_bridge_secret = $1 WHERE id = $2`,
+		secret, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update nanoclaw bridge secret: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) ListAllSandboxes() ([]*Sandbox, error) {
+	rows, err := db.Query(
+		`SELECT ` + sandboxColumns + ` FROM sandboxes ORDER BY created_at ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list all sandboxes: %w", err)
+	}
+	defer rows.Close()
+
+	var sandboxes []*Sandbox
+	for rows.Next() {
+		s, err := scanSandbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan sandbox: %w", err)
+		}
+		sandboxes = append(sandboxes, s)
+	}
+	return sandboxes, rows.Err()
+}

@@ -1,0 +1,12 @@
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:${POSTGRES_PUBLIC_PORT:-5432}:5432"
+
+  server:
+    ports: !override
+      - "127.0.0.1:${SERVER_PUBLIC_PORT:-8080}:8080"
+
+  llmproxy:
+    ports: !override
+      - "127.0.0.1:${LLMPROXY_PUBLIC_PORT:-8081}:8081"

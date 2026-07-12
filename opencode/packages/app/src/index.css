@@ -1,0 +1,104 @@
+@import "@opencode-ai/ui/styles/tailwind";
+
+@layer components {
+  [data-component="getting-started"] {
+    container-type: inline-size;
+    container-name: getting-started;
+  }
+
+  [data-component="getting-started-actions"] {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem; /* gap-3 */
+  }
+
+  [data-component="getting-started-actions"] > [data-component="button"] {
+    width: 100%;
+  }
+
+  @container getting-started (min-width: 17rem) {
+    [data-component="getting-started-actions"] {
+      flex-direction: row;
+      align-items: center;
+    }
+
+    [data-component="getting-started-actions"] > [data-component="button"] {
+      width: auto;
+    }
+  }
+}
+
+body {
+  background:
+    linear-gradient(rgba(1, 7, 18, 0.04), rgba(1, 7, 18, 0.16)),
+    url("/antcode-tech-bg.png") center / cover fixed,
+    #020814;
+}
+
+.antcode-mobile-history-toggle {
+  display: none;
+}
+
+@media (max-width: 1279px) {
+  .antcode-mobile-history-toggle {
+    position: fixed;
+    left: 0;
+    top: max(76px, calc(env(safe-area-inset-top) + 58px));
+    z-index: 45;
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid rgba(88, 195, 255, 0.42);
+    border-left: 0;
+    border-radius: 0 14px 14px 0;
+    background: rgba(3, 18, 38, 0.64);
+    color: #edf9ff;
+    padding: 0 10px 0 8px;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38);
+    backdrop-filter: blur(12px);
+  }
+
+  .antcode-mobile-history-toggle span {
+    font-size: 16px;
+    line-height: 1;
+  }
+
+  .antcode-mobile-history-toggle strong {
+    font-size: 12px;
+    font-weight: 800;
+  }
+
+  [data-component="sidebar-nav-mobile"] {
+    top: 0 !important;
+    width: min(86vw, 360px) !important;
+    max-width: min(86vw, 360px) !important;
+    background:
+      linear-gradient(rgba(2, 12, 28, 0.62), rgba(2, 12, 28, 0.76)),
+      url("/antcode-tech-bg.png") center / cover fixed !important;
+    box-shadow: 24px 0 70px rgba(0, 0, 0, 0.46);
+  }
+
+  [data-component="sidebar-nav-mobile"] [data-component="sidebar-rail"],
+  [data-component="sidebar-nav-mobile"] .bg-background-base {
+    background-color: rgba(2, 12, 28, 0.34) !important;
+  }
+
+  [data-component="sidebar-nav-mobile"] + * {
+    top: 0 !important;
+  }
+
+  [data-component="sidebar-rail"] {
+    border-right: 1px solid rgba(88, 195, 255, 0.24);
+  }
+
+  main.bg-background-base,
+  .bg-background-base {
+    background-color: rgba(2, 11, 26, 0.24) !important;
+  }
+
+  .border-border-weak-base,
+  .border-border-weaker-base {
+    border-color: rgba(88, 195, 255, 0.22) !important;
+  }
+}

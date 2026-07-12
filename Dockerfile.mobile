@@ -1,0 +1,16 @@
+ARG REGISTRY_PREFIX=docker.m.daocloud.io
+FROM ${REGISTRY_PREFIX}/library/node:25-slim AS mobile-builder
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+RUN npm install -g pnpm
+WORKDIR /app/mobile
+COPY mobile/package.json ./
+RUN pnpm config set registry "${NPM_REGISTRY}" \
+    && pnpm config set dangerouslyAllowAllBuilds true \
+    && pnpm install
+COPY mobile/ ./
+RUN pnpm build
+
+FROM ${REGISTRY_PREFIX}/library/caddy:2-alpine
+COPY mobile/Caddyfile /etc/caddy/Caddyfile
+COPY --from=mobile-builder /app/mobile/dist /srv/mobile
+EXPOSE 5090

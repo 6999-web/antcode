@@ -1,0 +1,21 @@
+:5090 {
+  encode gzip zstd
+
+  handle /api/tunnel* {
+    reverse_proxy sandboxproxy:8082
+  }
+
+  handle /sandbox* {
+    reverse_proxy sandboxproxy:8082
+  }
+
+  handle /api* {
+    reverse_proxy server:8080
+  }
+
+  handle {
+    root * /srv/mobile
+    try_files {path} /index.html
+    file_server
+  }
+}

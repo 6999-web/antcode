@@ -1,0 +1,101 @@
+---
+- name: Deploy sandbox nodes
+  hosts: nodes
+  become: true
+  serial: 5
+  vars:
+    node_id: "{{ inventory_hostname }}"
+    sandbox_node_host_effective: "{{ sandbox_node_host | default(ansible_host) }}"
+    sandbox_node_port_effective: "{{ sandbox_node_port | default(publish_port_default) }}"
+    sandbox_node_capacity_cpu: "{{ sandbox_node_capacity_cpu | default(sandbox_node_capacity_cpu_default) }}"
+    sandbox_node_capacity_memory: "{{ sandbox_node_capacity_memory | default(sandbox_node_capacity_memory_default) }}"
+    service_name: "agentserver-sandboxnode-{{ node_id }}"
+    extract_dir: "{{ remote_base_dir }}/node-offline"
+  tasks:
+    - name: Ensure Docker is installed
+      apt:
+        name:
+          - docker.io
+        state: present
+        update_cache: true
+
+    - name: Ensure required utilities are installed
+      apt:
+        name:
+          - gzip
+          - curl
+        state: present
+
+    - name: Ensure Docker service is enabled
+      systemd:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Create remote base directory
+      file:
+        path: "{{ remote_base_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Upload node offline package
+      copy:
+        src: "{{ node_package_local }}"
+        dest: "{{ remote_base_dir }}/agentserver-node-offline.tar.gz"
+        mode: "0644"
+
+    - name: Extract node offline package
+      unarchive:
+        src: "{{ remote_base_dir }}/agentserver-node-offline.tar.gz"
+        dest: "{{ remote_base_dir }}"
+        remote_src: true
+
+    - name: Load node images
+      shell: |
+        gunzip -c "{{ extract_dir }}/images/agentserver-node-images.tar.gz" | docker load
+      args:
+        executable: /bin/bash
+
+    - name: Hydrate dependency packs
+      shell: |
+        mkdir -p "{{ offline_packs_root }}"
+        TARGET_ROOT="{{ offline_packs_root }}" \
+        bash "{{ extract_dir }}/scripts/hydrate-deps-packs.sh" "{{ extract_dir }}/packs/antcode-deps-pack-offline.tar.gz"
+      args:
+        executable: /bin/bash
+
+    - name: Restart sandboxnode container
+      shell: |
+        docker rm -f "{{ service_name }}" >/dev/null 2>&1 || true
+        docker run -d \
+          --name "{{ service_name }}" \
+          --restart unless-stopped \
+          -p "{{ sandbox_node_port_effective }}:8090" \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -e SANDBOX_NODE_ID="{{ node_id }}" \
+          -e SANDBOX_NODE_TOKEN="{{ sandbox_node_token }}" \
+          -e SANDBOX_SERVER_URL="{{ sandbox_server_url }}" \
+          -e SANDBOX_NODE_INTERNAL_URL="http://{{ sandbox_node_host_effective }}:{{ sandbox_node_port_effective }}" \
+          -e SANDBOX_NODE_CAPACITY_CPU="{{ sandbox_node_capacity_cpu }}" \
+          -e SANDBOX_NODE_CAPACITY_MEMORY="{{ sandbox_node_capacity_memory }}" \
+          -e AGENT_IMAGE="{{ agent_image }}" \
+          -e OFFLINE_PACKS_HOST_DIR="{{ offline_packs_root }}" \
+          -e OFFLINE_PACKS_MOUNT_PATH="{{ offline_packs_mount }}" \
+          -e OPENCODE_WEBUI="{{ opencode_webui }}" \
+          -e OPENCODE_CONFIG_CONTENT='{{ opencode_config_content }}' \
+          "{{ node_image }}"
+      args:
+        executable: /bin/bash
+
+    - name: Wait for node health endpoint
+      uri:
+        url: "http://127.0.0.1:{{ sandbox_node_port_effective }}/healthz"
+        status_code: 200
+      register: health_result
+      retries: 10
+      delay: 3
+      until: health_result.status == 200
+
+    - name: Show health response
+      debug:
+        var: health_result.json

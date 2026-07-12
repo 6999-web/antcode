@@ -1,0 +1,74 @@
+# Local secrets and runtime state
+.env
+.env.*
+!.env.example
+!.env.development.example
+!.env.offline.example
+.local/
+.agentserver/
+.codex/
+.claude/
+.worktrees/
+
+# VCS and editor state
+.git/
+.github/
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Dependency folders and package-manager caches
+node_modules/
+**/node_modules/
+.pnpm-store/
+**/.pnpm-store/
+**/.turbo/
+**/.vite/
+
+# Build and test caches
+.cache/
+.gocache/
+.gopath/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local build outputs and packaged artifacts
+dist/
+web/dist/
+!web/dist/
+!web/dist/**
+!course/pk-opencode-webui/app-prefixable/dist/
+!course/pk-opencode-webui/app-prefixable/dist/**
+sidecar-ts/dist/
+opencodeweb/dist/
+!opencodeweb/dist/
+!opencodeweb/dist/**
+opencodeweb/dist-pk/
+!opencodeweb/dist-pk/
+!opencodeweb/dist-pk/**
+bin/
+*.test
+coverage.out
+opencode-bin
+!opencode-bin
+opencode-bin.bak-*
+*.tgz
+*.tar.gz
+*.tar
+*.gz
+*.zip
+
+# Temporary and backup files
+200
+tmp/
+temp/
+*.go.[0-9]*
+*.ts.[0-9]*
+*.tsx.[0-9]*

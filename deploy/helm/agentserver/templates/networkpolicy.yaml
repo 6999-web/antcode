@@ -1,0 +1,2 @@
+{{/* NetworkPolicy is now applied programmatically by the namespace manager
+     when creating per-workspace namespaces. This template is intentionally empty. */}}

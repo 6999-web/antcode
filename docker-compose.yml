@@ -1,0 +1,171 @@
+services:
+  postgres:
+    image: docker.m.daocloud.io/library/postgres:16-alpine
+    environment:
+      POSTGRES_USER: agentserver
+      POSTGRES_PASSWORD: agentserver
+      POSTGRES_DB: agentserver
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentserver -d agentserver"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  # Create the llmproxy database on the shared PostgreSQL instance.
+  postgres-init-llmproxy:
+    image: docker.m.daocloud.io/library/postgres:16-alpine
+    depends_on:
+      - postgres
+    restart: "no"
+    entrypoint: >
+      sh -c "
+        until pg_isready -h postgres -U agentserver; do sleep 1; done
+        PGPASSWORD=agentserver psql -h postgres -U agentserver -tc \"SELECT 1 FROM pg_database WHERE datname = 'llmproxy'\" | grep -q 1 ||
+        PGPASSWORD=agentserver psql -h postgres -U agentserver -c 'CREATE DATABASE llmproxy'
+      "
+
+  server:
+    build:
+      context: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      DATABASE_URL: "postgres://agentserver:agentserver@postgres:5432/agentserver?sslmode=disable"
+      LLMPROXY_URL: "${LLMPROXY_URL:-http://llmproxy:8081}"
+      MEMORY_SUMMARY_MODEL: "${MEMORY_SUMMARY_MODEL:-claude-sonnet-4-5}"
+      RAW_TRANSCRIPT_RETENTION_DAYS: "${RAW_TRANSCRIPT_RETENTION_DAYS:-5}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY}"
+      ANTHROPIC_BASE_URL: "${ANTHROPIC_BASE_URL:-}"
+      AGENT_IMAGE: "${AGENT_IMAGE:-agentserver-agent-course-pk:latest}"
+      BASE_DOMAIN: "${BASE_DOMAIN:-}"
+      PUBLIC_REGISTRATION_ENABLED: "${PUBLIC_REGISTRATION_ENABLED:-false}"
+      AGENT_NETWORK_MODE: "${AGENT_NETWORK_MODE:-agentserver_default}"
+      OPENCODE_CONFIG_CONTENT: "${OPENCODE_CONFIG_CONTENT:-{\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"http://llmproxy:8081/v1\"}}}}}"
+      OPENCODE_WEBUI: "${OPENCODE_WEBUI:-pk}"
+      PK_UI_DEV_MOUNT: "${PK_UI_DEV_MOUNT:-false}"
+      PK_UI_DEV_DIST_DIR: "${PK_UI_DEV_DIST_DIR:-}"
+      PK_UI_DEV_SERVE_UI_FILE: "${PK_UI_DEV_SERVE_UI_FILE:-}"
+      PK_UI_DEV_SHARED_DIR: "${PK_UI_DEV_SHARED_DIR:-}"
+      PK_UI_DEV_START_SCRIPT: "${PK_UI_DEV_START_SCRIPT:-}"
+      PK_UI_DEV_OFFICE_PREVIEW_SERVER: "${PK_UI_DEV_OFFICE_PREVIEW_SERVER:-}"
+      MANUAL_SKILLS_DIR: "/manual-skills"
+      MANUAL_SKILLS_HOST_DIR: "${MANUAL_SKILLS_HOST_DIR:-/home/ubuntu/antcode/manual-skills}"
+      USER_SKILLS_PACKAGE_DIR: "/user-skills"
+      USER_SKILLS_PACKAGE_HOST_DIR: "${USER_SKILLS_PACKAGE_HOST_DIR:-/home/ubuntu/antcode/.local/user-skills}"
+      OFFLINE_PACKS_HOST_DIR: "${OFFLINE_PACKS_HOST_DIR:-/home/ubuntu/antcode/.local/packs}"
+      OFFLINE_PACKS_MOUNT_PATH: "${OFFLINE_PACKS_MOUNT_PATH:-/opt/antcode/packs}"
+      AGENTSERVER_RELEASE_DIR: "/releases"
+      BRIDGE_JWT_SECRET: "${BRIDGE_JWT_SECRET:-dev-insecure-bridge-secret-change-me}"
+      SANDBOX_NODE_ID: "${SANDBOX_NODE_ID:-node-1}"
+      SANDBOX_NODE_TOKEN: "${SANDBOX_NODE_TOKEN:-dev-sandbox-node-token}"
+      SANDBOX_BACKEND: "${SANDBOX_BACKEND:-docker}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./manual-skills:/manual-skills
+      - ./.local/user-skills:/user-skills
+      - ./.local/releases:/releases
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  llmproxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.llmproxy
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      LLMPROXY_LISTEN_ADDR: ":8081"
+      LLMPROXY_DATABASE_URL: "postgres://agentserver:agentserver@postgres:5432/llmproxy?sslmode=disable"
+      LLMPROXY_AGENTSERVER_URL: "http://server:8080"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY}"
+      ANTHROPIC_BASE_URL: "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-init-llmproxy:
+        condition: service_completed_successfully
+      server:
+        condition: service_started
+
+  sandboxproxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandboxproxy
+    environment:
+      DATABASE_URL: "postgres://agentserver:agentserver@postgres:5432/agentserver?sslmode=disable"
+      OPENCODE_WEBUI: "${OPENCODE_WEBUI:-pk}"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  sandboxnode:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandboxnode
+    environment:
+      SANDBOX_NODE_ID: "${SANDBOX_NODE_ID:-node-1}"
+      SANDBOX_NODE_TOKEN: "${SANDBOX_NODE_TOKEN:-dev-sandbox-node-token}"
+      SANDBOX_SERVER_URL: "http://server:8080"
+      SANDBOX_NODE_INTERNAL_URL: "http://sandboxnode:8090"
+      SANDBOX_NODE_LISTEN_ADDR: ":8090"
+      SANDBOX_NODE_HEARTBEAT_INTERVAL: "${SANDBOX_NODE_HEARTBEAT_INTERVAL:-30s}"
+      SANDBOX_NODE_CAPACITY_CPU: "${SANDBOX_NODE_CAPACITY_CPU:-4000}"
+      SANDBOX_NODE_CAPACITY_MEMORY: "${SANDBOX_NODE_CAPACITY_MEMORY:-8589934592}"
+      AGENT_IMAGE: "${AGENT_IMAGE:-agentserver-agent-course-pk:latest}"
+      AGENT_NETWORK_MODE: "${AGENT_NETWORK_MODE:-agentserver_default}"
+      OPENCODE_CONFIG_CONTENT: "${OPENCODE_CONFIG_CONTENT:-{\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"http://llmproxy:8081/v1\"}}}}}"
+      OPENCODE_WEBUI: "${OPENCODE_WEBUI:-pk}"
+      PK_UI_DEV_MOUNT: "${PK_UI_DEV_MOUNT:-false}"
+      PK_UI_DEV_DIST_DIR: "${PK_UI_DEV_DIST_DIR:-}"
+      PK_UI_DEV_SERVE_UI_FILE: "${PK_UI_DEV_SERVE_UI_FILE:-}"
+      PK_UI_DEV_SHARED_DIR: "${PK_UI_DEV_SHARED_DIR:-}"
+      PK_UI_DEV_START_SCRIPT: "${PK_UI_DEV_START_SCRIPT:-}"
+      PK_UI_DEV_OFFICE_PREVIEW_SERVER: "${PK_UI_DEV_OFFICE_PREVIEW_SERVER:-}"
+      MANUAL_SKILLS_HOST_DIR: "${MANUAL_SKILLS_HOST_DIR:-/home/ubuntu/antcode/manual-skills}"
+      USER_SKILLS_PACKAGE_HOST_DIR: "${USER_SKILLS_PACKAGE_HOST_DIR:-/home/ubuntu/antcode/.local/user-skills}"
+      OFFLINE_PACKS_HOST_DIR: "${OFFLINE_PACKS_HOST_DIR:-/home/ubuntu/antcode/.local/packs}"
+      OFFLINE_PACKS_MOUNT_PATH: "${OFFLINE_PACKS_MOUNT_PATH:-/opt/antcode/packs}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      server:
+        condition: service_started
+
+  mobile:
+    build:
+      context: .
+      dockerfile: Dockerfile.mobile
+    ports:
+      - "5090:5090"
+    depends_on:
+      server:
+        condition: service_started
+      sandboxproxy:
+        condition: service_started
+
+  caddy:
+    image: docker.m.daocloud.io/library/caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./.local/caddy/data:/data
+      - ./.local/caddy/config:/config
+    depends_on:
+      server:
+        condition: service_started
+      sandboxproxy:
+        condition: service_started
+
+volumes:
+  pgdata:

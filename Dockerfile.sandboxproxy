@@ -1,0 +1,32 @@
+# Stage 1: Build opencode frontend from submodule (needed for embedded static files)
+ARG REGISTRY_PREFIX=docker.m.daocloud.io
+FROM ${REGISTRY_PREFIX}/oven/bun:1.3.10 AS opencode-frontend
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
+ENV ELECTRON_SKIP_DOWNLOAD=1
+WORKDIR /app
+COPY opencode/ ./
+RUN bun install
+RUN bun run --filter=@opencode-ai/app build
+
+# Stage 2: Build Go binary
+FROM ${REGISTRY_PREFIX}/library/golang:1.26-trixie AS builder
+ENV GOPROXY=https://goproxy.cn,direct
+ENV GOSUMDB=sum.golang.google.cn
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=opencode-frontend /app/packages/app/dist ./opencodeweb/dist
+RUN CGO_ENABLED=0 go build -o sandboxproxy ./cmd/sandboxproxy
+
+# Stage 3: Runtime image (minimal — no Docker CLI needed)
+FROM ${REGISTRY_PREFIX}/library/debian:trixie-slim
+RUN sed -i 's|http://deb.debian.org|http://mirrors.cloud.tencent.com|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/sandboxproxy /usr/local/bin/sandboxproxy
+EXPOSE 8082
+ENTRYPOINT ["sandboxproxy"]

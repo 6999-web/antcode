@@ -1,0 +1,51 @@
+{
+	local_certs
+	auto_https disable_redirects
+}
+
+(agentserver_routes) {
+	encode gzip zstd
+
+	@pathSandbox path /sandbox /sandbox/*
+	@pathTunnel path /api/tunnel /api/tunnel/*
+	@pathSandboxNodeAPI path /api/internal/sandbox-nodes /api/internal/sandbox-nodes/*
+	@portPreviewHost header_regexp Host ^p[0-9]+-code-[^.]+\..+(:[0-9]+)?$
+	@trustedSandboxNode remote_ip 127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+
+	handle @portPreviewHost {
+		reverse_proxy sandboxproxy:8082
+	}
+
+	handle @pathSandbox {
+		reverse_proxy sandboxproxy:8082
+	}
+
+	handle @pathTunnel {
+		reverse_proxy sandboxproxy:8082
+	}
+
+	handle @pathSandboxNodeAPI {
+		handle @trustedSandboxNode {
+			reverse_proxy server:8080
+		}
+		respond 404
+	}
+
+	handle {
+		reverse_proxy server:8080
+	}
+}
+
+:80 {
+	import agentserver_routes
+}
+
+# For production HTTPS with a real domain, add a site like:
+#
+# https://example.com {
+# 	import agentserver_routes
+# }
+
+http://localhost.direct, https://localhost.direct {
+	import agentserver_routes
+}

@@ -1,0 +1,45 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  {{- if and .Values.ingress.tls .Values.ingress.host }}
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if and .Values.ingress.tls .Values.ingress.host }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host }}
+      secretName: {{ .Release.Name }}-tls
+  {{- end }}
+  rules:
+    - http:
+        paths:
+          - path: /sandbox
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-sandboxproxy
+                port:
+                  number: {{ .Values.sandboxProxy.port }}
+          - path: /api/tunnel
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-sandboxproxy
+                port:
+                  number: {{ .Values.sandboxProxy.port }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}
+                port:
+                  number: {{ .Values.service.port }}
+      {{ if .Values.ingress.host }}
+      host: {{ .Values.ingress.host }}
+      {{ end }}
+{{- end }}

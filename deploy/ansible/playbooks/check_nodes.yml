@@ -1,0 +1,25 @@
+---
+- name: Check deployed sandbox nodes
+  hosts: nodes
+  become: true
+  vars:
+    service_name: "agentserver-sandboxnode-{{ inventory_hostname }}"
+    sandbox_node_port_effective: "{{ sandbox_node_port | default(publish_port_default) }}"
+  tasks:
+    - name: Run bundled node check script
+      shell: |
+        cd "{{ remote_base_dir }}/node-offline"
+        SERVICE_NAME="{{ service_name }}" \
+        PUBLISH_PORT="{{ sandbox_node_port_effective }}" \
+        AGENT_IMAGE="{{ agent_image }}" \
+        NODE_IMAGE="{{ node_image }}" \
+        OFFLINE_PACKS_HOST_DIR="{{ offline_packs_root }}" \
+        ./scripts/check-sandboxnode.sh
+      args:
+        executable: /bin/bash
+      register: node_check
+      changed_when: false
+
+    - name: Print node check output
+      debug:
+        var: node_check.stdout_lines

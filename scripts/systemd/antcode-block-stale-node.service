@@ -1,0 +1,17 @@
+[Unit]
+Description=Block stale AntCode sandbox node traffic
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=RULE_COMMENT=antcode-block-stale-node
+Environment=BLOCK_PORTS=80,443
+EnvironmentFile=-/etc/default/antcode-block-stale-node
+ExecStart=/bin/sh -lc '[ -n "${STALE_NODE_IP:-}" ] || exit 0; iptables -C DOCKER-USER -s "${STALE_NODE_IP}" -p tcp -m multiport --dports "${BLOCK_PORTS}" -m comment --comment "${RULE_COMMENT}" -j DROP 2>/dev/null || iptables -I DOCKER-USER 1 -s "${STALE_NODE_IP}" -p tcp -m multiport --dports "${BLOCK_PORTS}" -m comment --comment "${RULE_COMMENT}" -j DROP'
+ExecStop=/bin/sh -lc '[ -n "${STALE_NODE_IP:-}" ] || exit 0; iptables -D DOCKER-USER -s "${STALE_NODE_IP}" -p tcp -m multiport --dports "${BLOCK_PORTS}" -m comment --comment "${RULE_COMMENT}" -j DROP 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target

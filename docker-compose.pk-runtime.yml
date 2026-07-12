@@ -1,0 +1,32 @@
+services:
+  server:
+    environment:
+      AGENT_IMAGE: "agentserver-agent-course-pk:latest"
+      OPENCODE_WEBUI: "pk"
+
+  sandboxproxy:
+    environment:
+      OPENCODE_WEBUI: "pk"
+
+  sandboxnode:
+    environment:
+      AGENT_IMAGE: "agentserver-agent-course-pk:latest"
+      OPENCODE_WEBUI: "pk"
+
+  agent-course-pk-image:
+    image: agentserver-agent-course-pk:latest
+    build:
+      context: .
+      dockerfile: course/Dockerfile.agent-course-pk
+    profiles:
+      - image-cache
+    entrypoint: ["/usr/bin/true"]
+
+  agent-course-pk-office-image:
+    image: agentserver-agent-course-pk-office:latest
+    build:
+      context: .
+      dockerfile: course/Dockerfile.agent-course-pk-office
+    profiles:
+      - image-cache
+    entrypoint: ["/usr/bin/true"]
