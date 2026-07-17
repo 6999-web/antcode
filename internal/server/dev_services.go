@@ -23,14 +23,15 @@ import (
 const sandboxDeclaredServicesKey = "declared_services"
 
 type sandboxDeclaredService struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Kind       string `json:"kind"`
-	Port       int    `json:"port"`
-	Path       string `json:"path,omitempty"`
-	Command    string `json:"command,omitempty"`
-	Visibility string `json:"visibility,omitempty"`
-	AutoStart  bool   `json:"auto_start"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Port         int    `json:"port"`                    // externally exposed preview port
+	OriginalPort int    `json:"original_port,omitempty"` // container port to reach
+	Path         string `json:"path,omitempty"`
+	Command      string `json:"command,omitempty"`
+	Visibility   string `json:"visibility,omitempty"`
+	AutoStart    bool   `json:"auto_start"`
 }
 
 type sandboxPortsResponse struct {
@@ -153,6 +154,152 @@ func (s *Server) handleListSandboxPorts(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Server) handleAgentListPortForwards(w http.ResponseWriter, r *http.Request) {
+	sbx := s.proxyTokenSandboxStore(w, r)
+	if sbx == nil {
+		return
+	}
+	s.writeAgentPortForwards(w, r, sbx, r.URL.Query().Get("mode") == "detected")
+}
+
+func (s *Server) handleAgentCreatePortForward(w http.ResponseWriter, r *http.Request) {
+	sbx := s.proxyTokenSandboxStore(w, r)
+	if sbx == nil {
+		return
+	}
+	var req struct {
+		Port         int    `json:"port"`
+		OriginalPort int    `json:"original_port"`
+		Name         string `json:"name"`
+		Path         string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.Port <= 0 || req.Port > 65535 || req.OriginalPort <= 0 || req.OriginalPort > 65535 {
+		http.Error(w, "port and original_port must be between 1 and 65535", http.StatusBadRequest)
+		return
+	}
+
+	services := declaredSandboxServices(sbx.Metadata)
+	filtered := services[:0]
+	for _, svc := range services {
+		if svc.Port != req.Port {
+			filtered = append(filtered, svc)
+		}
+	}
+	filtered = append(filtered, sandboxDeclaredService{
+		ID:           fmt.Sprintf("manual-%d", req.Port),
+		Name:         strings.TrimSpace(req.Name),
+		Kind:         classifySandboxPortKind(req.OriginalPort),
+		Port:         req.Port,
+		OriginalPort: req.OriginalPort,
+		Path:         normalizedPreviewPath(req.Path),
+		Visibility:   "workspace",
+	})
+	services = normalizeSandboxDeclaredServices(filtered)
+	if err := s.DB.MergeSandboxMetadata(sbx.ID, map[string]interface{}{sandboxDeclaredServicesKey: services}); err != nil {
+		log.Printf("failed to create port forward for sandbox %s: %v", sbx.ID, err)
+		http.Error(w, "failed to save port forward", http.StatusInternalServerError)
+		return
+	}
+	s.writeAgentPortForwards(w, r, mustReloadSandbox(s, sbx), false)
+}
+
+func (s *Server) proxyTokenSandboxStore(w http.ResponseWriter, r *http.Request) *sbxstore.Sandbox {
+	dbSandbox := s.extractProxyTokenSandbox(w, r)
+	if dbSandbox == nil {
+		return nil
+	}
+	sbx, ok := s.Sandboxes.Get(dbSandbox.ID)
+	if !ok || sbx == nil {
+		http.Error(w, "sandbox runtime not found", http.StatusNotFound)
+		return nil
+	}
+	return sbx
+}
+
+func (s *Server) writeAgentPortForwards(w http.ResponseWriter, r *http.Request, sbx *sbxstore.Sandbox, detectedOnly bool) {
+	origin := agentPortForwardOrigin(r)
+	subID := sandboxPublicID(sbx)
+	detected, err := s.detectSandboxListeningPorts(r.Context(), sbx)
+	if err != nil {
+		log.Printf("agent port forwards: detect ports for %s failed: %v", sbx.ID, err)
+	}
+	declared := declaredSandboxServices(sbx.Metadata)
+	detectedForLinks := detected
+	if !detectedOnly {
+		detectedForLinks = filterMappedDetectedPorts(detected, declared)
+	}
+	ports := buildDetectedPreviewLinks(origin, subID, detectedForLinks, "")
+	if !detectedOnly {
+		declaredPorts := markDeclaredPortReachability(buildDeclaredPreviewLinks(origin, subID, declared, ""), detected)
+		ports = mergePreviewLinks(declaredPorts, ports)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(sandboxPortsResponse{
+		PreviewBasePattern: buildPreviewBasePattern(origin, subID),
+		DeclaredServices:   declared,
+		Ports:              ports,
+		DevHints:           buildSandboxDevHintsFromPorts(sbx.Type, detected),
+	})
+}
+
+func filterMappedDetectedPorts(detected []detectedSandboxPort, declared []sandboxDeclaredService) []detectedSandboxPort {
+	mapped := make(map[int]struct{})
+	for _, service := range declared {
+		if service.OriginalPort > 0 && service.OriginalPort != service.Port {
+			mapped[service.OriginalPort] = struct{}{}
+		}
+	}
+	if len(mapped) == 0 {
+		return detected
+	}
+	out := make([]detectedSandboxPort, 0, len(detected))
+	for _, port := range detected {
+		if _, ok := mapped[port.Port]; !ok {
+			out = append(out, port)
+		}
+	}
+	return out
+}
+
+func markDeclaredPortReachability(links []sandboxPreviewLinkResponse, detected []detectedSandboxPort) []sandboxPreviewLinkResponse {
+	listeners := make(map[int]detectedSandboxPort, len(detected))
+	for _, port := range detected {
+		listeners[port.Port] = port
+	}
+	for i := range links {
+		links[i].Accessible = false
+		links[i].BindHost = ""
+		portNumber := links[i].Port
+		if links[i].OriginalPort > 0 {
+			portNumber = links[i].OriginalPort
+		}
+		if port, ok := listeners[portNumber]; ok {
+			links[i].Accessible = port.Accessible
+			links[i].BindHost = port.BindHost
+		}
+	}
+	return links
+}
+
+func agentPortForwardOrigin(r *http.Request) string {
+	scheme := "http"
+	if r != nil {
+		if proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); proto != "" {
+			scheme = proto
+		} else if r.TLS != nil {
+			scheme = "https"
+		}
+	}
+	if origin := fallbackOriginFromEnv(scheme); origin != "" {
+		return origin
+	}
+	return requestOrigin(r)
 }
 
 func (s *Server) handleAutostartSandboxServices(w http.ResponseWriter, r *http.Request) {
@@ -574,6 +721,7 @@ func buildDeclaredPreviewLinks(origin, subID string, services []sandboxDeclaredS
 		out = append(out, sandboxPreviewLinkResponse{
 			Label:        svc.Name,
 			Port:         svc.Port,
+			OriginalPort: svc.OriginalPort,
 			URL:          buildSandboxPathURL(origin, subID, fmt.Sprintf("/preview/%d%s", svc.Port, path), ""),
 			SubdomainURL: buildPreviewSubdomainURL(origin, subID, svc.Port, path, authToken),
 			Accessible:   true,

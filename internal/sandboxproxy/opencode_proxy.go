@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"io/fs"
 	"log"
@@ -831,7 +832,8 @@ func (s *Server) handlePreviewProxy(w http.ResponseWriter, r *http.Request, sbx 
 		writeErrorPage(w, errPagePreviewUnsupported)
 		return
 	}
-	proxy, target, err := s.newSandboxRuntimeProxy(sbx, port)
+	targetPort := resolvePreviewTargetPort(sbx, port)
+	proxy, target, err := s.newSandboxRuntimeProxy(sbx, targetPort)
 	if err != nil {
 		log.Printf("preview proxy: failed to build runtime proxy for sandbox %s port %s: %v", sandboxID, port, err)
 		s.markSandboxRuntimeProblem(sbx, err)
@@ -840,6 +842,10 @@ func (s *Server) handlePreviewProxy(w http.ResponseWriter, r *http.Request, sbx 
 	}
 
 	s.throttledActivity(sbx.ID)
+	if targetPort == opencodePort && sbx.OpencodeToken != "" {
+		cred := base64.StdEncoding.EncodeToString([]byte("opencode:" + sbx.OpencodeToken))
+		r.Header.Set("Authorization", "Basic "+cred)
+	}
 
 	proxy.FlushInterval = -1
 	previewBasePath := "/sandbox/" + sandboxID + "/preview/" + port
@@ -864,12 +870,18 @@ func (s *Server) handlePreviewProxy(w http.ResponseWriter, r *http.Request, sbx 
 		if resp == nil || resp.Body == nil {
 			return nil
 		}
+		contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+		if !strings.Contains(contentType, "text/html") &&
+			!strings.Contains(contentType, "javascript") &&
+			!strings.Contains(contentType, "ecmascript") &&
+			!strings.Contains(contentType, "text/css") {
+			return nil
+		}
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
 			return err
 		}
 		_ = resp.Body.Close()
-		contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 		rewritten := body
 		switch {
 		case strings.Contains(contentType, "text/html"):
@@ -915,7 +927,8 @@ func (s *Server) handlePortPreviewSubdomainProxy(w http.ResponseWriter, r *http.
 		return
 	}
 
-	proxy, target, err := s.newSandboxRuntimeProxy(sbx, port)
+	targetPort := resolvePreviewTargetPort(sbx, port)
+	proxy, target, err := s.newSandboxRuntimeProxy(sbx, targetPort)
 	if err != nil {
 		log.Printf("preview subdomain proxy: failed to build runtime proxy for sandbox %s port %s: %v", sandboxID, port, err)
 		s.markSandboxRuntimeProblem(sbx, err)
@@ -924,6 +937,10 @@ func (s *Server) handlePortPreviewSubdomainProxy(w http.ResponseWriter, r *http.
 	}
 
 	s.throttledActivity(sbx.ID)
+	if targetPort == opencodePort && sbx.OpencodeToken != "" {
+		cred := base64.StdEncoding.EncodeToString([]byte("opencode:" + sbx.OpencodeToken))
+		r.Header.Set("Authorization", "Basic "+cred)
+	}
 	s.throttledUserActivity(r, sbx, userID, "sandbox_preview_subdomain_accessed", "访问容器端口子域名预览", map[string]interface{}{
 		"port": port,
 		"path": r.URL.Path,
@@ -952,6 +969,37 @@ func (s *Server) handlePortPreviewSubdomainProxy(w http.ResponseWriter, r *http.
 		writeErrorPage(w, errPagePreviewPortUnavailable)
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+func resolvePreviewTargetPort(sbx *sbxstore.Sandbox, publicPort string) string {
+	if sbx == nil || sbx.Metadata == nil {
+		return publicPort
+	}
+	raw, ok := sbx.Metadata["declared_services"]
+	if !ok || raw == nil {
+		return publicPort
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return publicPort
+	}
+	var services []struct {
+		Port         int `json:"port"`
+		OriginalPort int `json:"original_port"`
+	}
+	if err := json.Unmarshal(data, &services); err != nil {
+		return publicPort
+	}
+	public, err := strconv.Atoi(publicPort)
+	if err != nil {
+		return publicPort
+	}
+	for _, service := range services {
+		if service.Port == public && service.OriginalPort > 0 {
+			return strconv.Itoa(service.OriginalPort)
+		}
+	}
+	return publicPort
 }
 
 func rewritePortPreviewSubdomainLocationHeader(location string, r *http.Request, defaultPort string) string {
@@ -1205,6 +1253,12 @@ func rewritePreviewHTMLForBasePath(data []byte, basePath string) []byte {
 		{old: []byte(`href='/`), new: []byte(`href='` + basePath + `/`)},
 		{old: []byte(`src='/`), new: []byte(`src='` + basePath + `/`)},
 		{old: []byte(`action='/`), new: []byte(`action='` + basePath + `/`)},
+		{old: []byte(`from "/@`), new: []byte(`from "` + basePath + `/@`)},
+		{old: []byte(`from '/@`), new: []byte(`from '` + basePath + `/@`)},
+		{old: []byte(`import("/@`), new: []byte(`import("` + basePath + `/@`)},
+		{old: []byte(`import('/@`), new: []byte(`import('` + basePath + `/@`)},
+		{old: []byte(`import "/@`), new: []byte(`import "` + basePath + `/@`)},
+		{old: []byte(`import '/@`), new: []byte(`import '` + basePath + `/@`)},
 	}
 
 	rewritten := data
@@ -1216,7 +1270,7 @@ func rewritePreviewHTMLForBasePath(data []byte, basePath string) []byte {
 		rewritten = bytes.Replace(rewritten, []byte(`<head>`), append([]byte(`<head>`), baseTag...), 1)
 	}
 
-	initScript := []byte(`<script>(function(){var basePath=` + "`" + basePath + "`" + `;function rewrite(raw){if(!raw)return null;var parsed;try{parsed=new URL(raw,window.location.href)}catch(e){return null}if(parsed.origin!==window.location.origin)return null;if(parsed.pathname.indexOf(basePath+"/")===0||parsed.pathname===basePath)return null;if(parsed.pathname.indexOf("/sandbox/")===0)return null;if(parsed.pathname==="/")return null;return window.location.origin+basePath+parsed.pathname+parsed.search+parsed.hash}var originalFetch=window.fetch;if(typeof originalFetch==="function"){window.fetch=function(input,init){if(typeof input==="string"){input=rewrite(input)||input}else if(input&&typeof input.url==="string"){var next=rewrite(input.url);if(next){input=new Request(next,input)}}return originalFetch.call(this,input,init)}}var xhrOpen=window.XMLHttpRequest&&window.XMLHttpRequest.prototype&&window.XMLHttpRequest.prototype.open;if(typeof xhrOpen==="function"){window.XMLHttpRequest.prototype.open=function(method,url){var args=Array.prototype.slice.call(arguments);if(typeof args[1]==="string"){args[1]=rewrite(args[1])||args[1]}return xhrOpen.apply(this,args)}}var originalWindowOpen=window.open;if(typeof originalWindowOpen==="function"){window.open=function(url,target,features){var nextUrl=typeof url==="string"?(rewrite(url)||url):url;return originalWindowOpen.call(window,nextUrl,target,features)}}var originalPushState=window.history&&window.history.pushState;if(typeof originalPushState==="function"){window.history.pushState=function(state,unused,url){var nextUrl=typeof url==="string"?(rewrite(url)||url):url;return originalPushState.call(window.history,state,unused,nextUrl)}}var originalReplaceState=window.history&&window.history.replaceState;if(typeof originalReplaceState==="function"){window.history.replaceState=function(state,unused,url){var nextUrl=typeof url==="string"?(rewrite(url)||url):url;return originalReplaceState.call(window.history,state,unused,nextUrl)}}})();</script>`)
+	initScript := []byte(`<script>(function(){var basePath=` + "`" + basePath + "`" + `;try{localStorage.setItem("opencode.settings.dat:defaultServerUrl",window.location.origin+basePath)}catch(e){}window.__OPENCODE__=Object.assign(window.__OPENCODE__||{},{basePath:basePath+"/"});function rewrite(raw){if(!raw)return null;var parsed;try{parsed=new URL(raw,window.location.href)}catch(e){return null}if(parsed.origin!==window.location.origin)return null;if(parsed.pathname.indexOf(basePath+"/")===0||parsed.pathname===basePath)return null;if(parsed.pathname.indexOf("/sandbox/")===0)return null;if(parsed.pathname==="/")return null;return window.location.origin+basePath+parsed.pathname+parsed.search+parsed.hash}var originalFetch=window.fetch;if(typeof originalFetch==="function"){window.fetch=function(input,init){if(typeof input==="string"){input=rewrite(input)||input}else if(input&&typeof input.url==="string"){var next=rewrite(input.url);if(next){input=new Request(next,input)}}return originalFetch.call(this,input,init)}}var xhrOpen=window.XMLHttpRequest&&window.XMLHttpRequest.prototype&&window.XMLHttpRequest.prototype.open;if(typeof xhrOpen==="function"){window.XMLHttpRequest.prototype.open=function(method,url){var args=Array.prototype.slice.call(arguments);if(typeof args[1]==="string"){args[1]=rewrite(args[1])||args[1]}return xhrOpen.apply(this,args)}}var originalWindowOpen=window.open;if(typeof originalWindowOpen==="function"){window.open=function(url,target,features){var nextUrl=typeof url==="string"?(rewrite(url)||url):url;return originalWindowOpen.call(window,nextUrl,target,features)}}var originalPushState=window.history&&window.history.pushState;if(typeof originalPushState==="function"){window.history.pushState=function(state,unused,url){var nextUrl=typeof url==="string"?(rewrite(url)||url):url;return originalPushState.call(window.history,state,unused,nextUrl)}}var originalReplaceState=window.history&&window.history.replaceState;if(typeof originalReplaceState==="function"){window.history.replaceState=function(state,unused,url){var nextUrl=typeof url==="string"?(rewrite(url)||url):url;return originalReplaceState.call(window.history,state,unused,nextUrl)}}})();</script>`)
 	if idx := bytes.Index(rewritten, []byte(`<script type="module"`)); idx >= 0 {
 		withInit := make([]byte, 0, len(rewritten)+len(initScript))
 		withInit = append(withInit, rewritten[:idx]...)
@@ -1248,29 +1302,35 @@ func rewritePreviewJavaScriptForBasePath(data []byte, basePath string) []byte {
 		{old: []byte(`from "/@vite/`), new: []byte(`from "` + basePath + `/@vite/`)},
 		{old: []byte(`from "/@id/`), new: []byte(`from "` + basePath + `/@id/`)},
 		{old: []byte(`from "/@fs/`), new: []byte(`from "` + basePath + `/@fs/`)},
+		{old: []byte(`from "/@`), new: []byte(`from "` + basePath + `/@`)},
 		{old: []byte(`from '/node_modules/`), new: []byte(`from '` + basePath + `/node_modules/`)},
 		{old: []byte(`from '/src/`), new: []byte(`from '` + basePath + `/src/`)},
 		{old: []byte(`from '/@vite/`), new: []byte(`from '` + basePath + `/@vite/`)},
 		{old: []byte(`from '/@id/`), new: []byte(`from '` + basePath + `/@id/`)},
 		{old: []byte(`from '/@fs/`), new: []byte(`from '` + basePath + `/@fs/`)},
+		{old: []byte(`from '/@`), new: []byte(`from '` + basePath + `/@`)},
 		{old: []byte(`import("/node_modules/`), new: []byte(`import("` + basePath + `/node_modules/`)},
 		{old: []byte(`import("/src/`), new: []byte(`import("` + basePath + `/src/`)},
 		{old: []byte(`import("/@vite/`), new: []byte(`import("` + basePath + `/@vite/`)},
 		{old: []byte(`import("/@id/`), new: []byte(`import("` + basePath + `/@id/`)},
+		{old: []byte(`import("/@`), new: []byte(`import("` + basePath + `/@`)},
 		{old: []byte(`import('/node_modules/`), new: []byte(`import('` + basePath + `/node_modules/`)},
 		{old: []byte(`import('/src/`), new: []byte(`import('` + basePath + `/src/`)},
 		{old: []byte(`import('/@vite/`), new: []byte(`import('` + basePath + `/@vite/`)},
 		{old: []byte(`import('/@id/`), new: []byte(`import('` + basePath + `/@id/`)},
+		{old: []byte(`import('/@`), new: []byte(`import('` + basePath + `/@`)},
 		{old: []byte(`import "/node_modules/`), new: []byte(`import "` + basePath + `/node_modules/`)},
 		{old: []byte(`import "/src/`), new: []byte(`import "` + basePath + `/src/`)},
 		{old: []byte(`import "/@vite/`), new: []byte(`import "` + basePath + `/@vite/`)},
 		{old: []byte(`import "/@id/`), new: []byte(`import "` + basePath + `/@id/`)},
 		{old: []byte(`import "/@fs/`), new: []byte(`import "` + basePath + `/@fs/`)},
+		{old: []byte(`import "/@`), new: []byte(`import "` + basePath + `/@`)},
 		{old: []byte(`import '/node_modules/`), new: []byte(`import '` + basePath + `/node_modules/`)},
 		{old: []byte(`import '/src/`), new: []byte(`import '` + basePath + `/src/`)},
 		{old: []byte(`import '/@vite/`), new: []byte(`import '` + basePath + `/@vite/`)},
 		{old: []byte(`import '/@id/`), new: []byte(`import '` + basePath + `/@id/`)},
 		{old: []byte(`import '/@fs/`), new: []byte(`import '` + basePath + `/@fs/`)},
+		{old: []byte(`import '/@`), new: []byte(`import '` + basePath + `/@`)},
 	}
 	for _, replacement := range replacements {
 		rewritten = bytes.ReplaceAll(rewritten, replacement.old, replacement.new)

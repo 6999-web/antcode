@@ -269,6 +269,56 @@ export async function deleteWorkspacePath(serverUrl: string, path: string): Prom
   return !!res?.ok
 }
 
+export interface PortForward {
+  label: string
+  port: number
+  original_port?: number
+  url: string
+  subdomain_url?: string
+  bind_host?: string
+  accessible: boolean
+  kind?: string
+  path?: string
+  source?: "detected" | "declared"
+}
+
+export interface PortForwardsPayload {
+  preview_base_pattern?: string
+  ports: PortForward[]
+  declared_services?: Array<{
+    id: string
+    name: string
+    port: number
+    path?: string
+  }>
+  dev_hints?: string[]
+}
+
+export async function listPortForwards(serverUrl: string): Promise<PortForwardsPayload> {
+  const res = await fetch(`${serverUrl}/api/ext/port-forwards`)
+  if (!res.ok) {
+    const message = await res.text().catch(() => "")
+    throw new Error(message || `port forwarding request failed (${res.status})`)
+  }
+  return await res.json()
+}
+
+export async function createPortForward(
+  serverUrl: string,
+  input: { port: number; original_port: number; name?: string; path?: string },
+): Promise<PortForwardsPayload> {
+  const res = await fetch(`${serverUrl}/api/ext/port-forwards`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  })
+  if (!res.ok) {
+    const message = await res.text().catch(() => "")
+    throw new Error(message || `port forwarding request failed (${res.status})`)
+  }
+  return await res.json()
+}
+
 export interface WorkspaceCleanupItem {
   path: string
   label: string

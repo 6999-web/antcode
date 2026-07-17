@@ -9,7 +9,7 @@ import { useConfig } from "../context/config"
 import { MCPAddDialog } from "../components/mcp-add-dialog"
 import { ConfirmDialog } from "../components/confirm-dialog"
 import { Button } from "../components/ui/button"
-import { Check, Copy, Plug, GitBranch, Server, Globe, ExternalLink, Key, Search, X, Trash2, BookmarkPlus, Pencil, Palette, Sun, Monitor, BookOpen, Plus, Save, Bell, Play, Settings2, Code, Shield, Cpu, Wrench, ChevronDown, ChevronRight, Info, Radar } from "lucide-solid"
+import { Check, Copy, Plug, GitBranch, Server, Globe, ExternalLink, Key, Search, X, Trash2, BookmarkPlus, Pencil, Palette, Sun, Monitor, BookOpen, Plus, Save, Bell, Play, Settings2, Code, Shield, Cpu, Wrench, ChevronDown, ChevronRight, Info, RefreshCw } from "lucide-solid"
 import { SOUND_OPTIONS, readNotificationSettings, writeNotificationSettings, playSound, primeAudioContext, NOTIFICATION_STORAGE_KEY, type NotificationSettings } from "../utils/notifications"
 import { useSavedPrompts, type PromptScope } from "../context/saved-prompts"
 import { useTheme } from "../context/theme"
@@ -18,7 +18,7 @@ import { useOptionalPermission } from "../context/permission"
 import { ServerDialog } from "../components/server-dialog"
 import { UserSkillsSettings } from "../components/user-skills-settings"
 import { SETTINGS_BASE_TABS } from "./settings-tabs"
-import { writeFile } from "../utils/extended-api"
+import { createPortForward, listPortForwards, writeFile, type PortForward } from "../utils/extended-api"
 import { base64Encode } from "../utils/path"
 import {
   readMultiAgentSettings,
@@ -55,6 +55,13 @@ export function Settings() {
   const [mcpLoading, setMcpLoading] = createSignal<string | null>(null)
   const [mcpDeleting, setMcpDeleting] = createSignal<string | null>(null)
   const [mcpToDelete, setMcpToDelete] = createSignal<string | null>(null)
+  const [portForwards, setPortForwards] = createSignal<PortForward[]>([])
+  const [portForwardsLoaded, setPortForwardsLoaded] = createSignal(false)
+  const [portForwardsLoading, setPortForwardsLoading] = createSignal(false)
+  const [portForwardError, setPortForwardError] = createSignal<string | null>(null)
+  const [manualForwardPort, setManualForwardPort] = createSignal("3000")
+  const [manualOriginalPort, setManualOriginalPort] = createSignal("3000")
+  const [manualForwardName, setManualForwardName] = createSignal("")
 
   // Saved prompts
   const savedPrompts = useSavedPrompts()
@@ -76,6 +83,51 @@ export function Settings() {
 
   createEffect(() => {
     setMultiAgentSettings(readMultiAgentSettings(multiAgentScope()))
+  })
+
+  async function refreshPortForwards() {
+    if (portForwardsLoading()) return
+    setPortForwardsLoading(true)
+    setPortForwardError(null)
+    try {
+      const result = await listPortForwards(url)
+      setPortForwards(Array.isArray(result.ports) ? result.ports : [])
+      setPortForwardsLoaded(true)
+    } catch (cause) {
+      setPortForwardError(cause instanceof Error ? cause.message : "端口转发加载失败")
+    } finally {
+      setPortForwardsLoading(false)
+    }
+  }
+
+  async function addManualPortForward(event: SubmitEvent) {
+    event.preventDefault()
+    const port = Number.parseInt(manualForwardPort(), 10)
+    const originalPort = Number.parseInt(manualOriginalPort(), 10)
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || !Number.isInteger(originalPort) || originalPort < 1 || originalPort > 65535) {
+      setPortForwardError("需要转发的端口和原先端口都必须是 1 到 65535 之间的整数")
+      return
+    }
+    setPortForwardsLoading(true)
+    setPortForwardError(null)
+    try {
+      const result = await createPortForward(url, {
+        port,
+        original_port: originalPort,
+        name: manualForwardName().trim() || `服务 ${port}`,
+      })
+      setPortForwards(Array.isArray(result.ports) ? result.ports : [])
+      setPortForwardsLoaded(true)
+      setManualForwardName("")
+    } catch (cause) {
+      setPortForwardError(cause instanceof Error ? cause.message : "端口转发保存失败")
+    } finally {
+      setPortForwardsLoading(false)
+    }
+  }
+
+  createEffect(() => {
+    if (activeTab() === "port-forwarding" && !portForwardsLoaded()) void refreshPortForwards()
   })
 
   function updateMultiAgentConfig(patch: Partial<MultiAgentSettings>) {
@@ -1275,6 +1327,7 @@ export function Settings() {
     const base: Array<{ id: string; label: string; icon: () => JSX.Element; scope: ScopeBadge }> = [
       { id: "providers", label: "模型配置", icon: () => <Cpu class="w-4 h-4" />, scope: "全局" },
       { id: "multi-agent", label: "多agent协同", icon: () => <GitBranch class="w-4 h-4" />, scope: directory ? "项目" : "全局" },
+      { id: "port-forwarding", label: "端口转发", icon: () => <Globe class="w-4 h-4" />, scope: "项目" },
       { id: "skills", label: "Skills", icon: () => <Wrench class="w-4 h-4" />, scope: directory ? "全局 + 项目" : "全局" },
       { id: "prompts", label: "提示词", icon: () => <BookmarkPlus class="w-4 h-4" />, scope: directory ? "全局 + 项目" : "全局" },
     ]
@@ -3394,6 +3447,99 @@ export function Settings() {
             <ProjectConfigTab />
           </Show>
 
+          <Show when={activeTab() === "port-forwarding"}>
+            <div class="space-y-6">
+              <header class="flex items-start justify-between gap-4">
+                <div>
+                  <h1 class="text-lg font-medium" style={{ color: "var(--text-strong)" }}>端口转发</h1>
+                  <p class="text-sm mt-1" style={{ color: "var(--text-weak)" }}>
+                    自动检测容器内正在监听的 TCP 服务，也可以手动指定目标端口。
+                  </p>
+                </div>
+                <Button type="button" variant="secondary" onClick={() => void refreshPortForwards()} disabled={portForwardsLoading()} title="重新检测端口">
+                  <RefreshCw class={`w-4 h-4 ${portForwardsLoading() ? "animate-spin" : ""}`} />
+                  刷新
+                </Button>
+              </header>
+
+              <Show when={portForwardError()}>
+                <div class="px-3 py-2 rounded-md text-sm" style={{ color: "var(--text-danger)", background: "var(--surface-inset)", border: "1px solid var(--border-base)" }}>
+                  {portForwardError()}
+                </div>
+              </Show>
+
+              <section class="rounded-lg overflow-hidden" style={{ background: "var(--background-base)", border: "1px solid var(--border-base)" }}>
+                <div class="px-4 py-3 flex items-center justify-between" style={{ "border-bottom": "1px solid var(--border-base)" }}>
+                  <div>
+                    <h2 class="text-sm font-medium" style={{ color: "var(--text-strong)" }}>可用转发</h2>
+                    <p class="text-xs mt-0.5" style={{ color: "var(--text-weak)" }}>监听到新服务后刷新即可生成访问链接。</p>
+                  </div>
+                  <span class="text-xs" style={{ color: "var(--text-weak)" }}>{portForwards().length} 个</span>
+                </div>
+                <div class="divide-y" style={{ "border-color": "var(--border-base)" }}>
+                  <Show when={!portForwardsLoading() && portForwards().length === 0}>
+                    <div class="px-4 py-8 text-center text-sm" style={{ color: "var(--text-weak)" }}>暂未检测到监听端口</div>
+                  </Show>
+                  <For each={portForwards()}>
+                    {(forward) => (
+                      <div class="px-4 py-3 flex items-center gap-3">
+                        <div class="w-2 h-2 rounded-full shrink-0" style={{ background: forward.accessible ? "var(--icon-success-base)" : "var(--text-weak)" }} />
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-center gap-2">
+                            <span class="text-sm font-medium" style={{ color: "var(--text-strong)" }}>{forward.label || `服务 ${forward.port}`}</span>
+                            <span class="text-xs px-1.5 py-0.5 rounded" style={{ color: "var(--text-weak)", background: "var(--surface-inset)" }}>
+                              {forward.source === "detected" ? "自动" : "手动"}
+                            </span>
+                            <span class="text-xs" style={{ color: forward.accessible ? "var(--text-success)" : "var(--text-weak)" }}>
+                              {forward.accessible ? "可访问" : "等待监听"}
+                            </span>
+                          </div>
+                          <div class="text-xs truncate mt-1" style={{ color: "var(--text-weak)" }} title={forward.url}>
+                            {forward.original_port && forward.original_port !== forward.port ? `原先端口 ${forward.original_port} -> 转发端口 ${forward.port}` : `容器端口 ${forward.port}`} · {forward.url}
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <Button type="button" variant="secondary" size="sm" title="复制链接" onClick={() => void navigator.clipboard.writeText(forward.url)}>
+                            <Copy class="w-4 h-4" />
+                            复制
+                          </Button>
+                          <Button type="button" variant="secondary" size="sm" title="打开链接" disabled={!forward.url} onClick={() => window.open(forward.url, "_blank", "noopener,noreferrer")}>
+                            <ExternalLink class="w-4 h-4" />
+                            打开
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </section>
+
+              <section class="rounded-lg overflow-hidden" style={{ background: "var(--background-base)", border: "1px solid var(--border-base)" }}>
+                <div class="px-4 py-3" style={{ "border-bottom": "1px solid var(--border-base)" }}>
+                  <h2 class="text-sm font-medium" style={{ color: "var(--text-strong)" }}>手动转发</h2>
+                </div>
+                <form class="p-4 grid grid-cols-1 md:grid-cols-[150px_150px_1fr_auto] gap-3 items-end" onSubmit={addManualPortForward}>
+                  <label class="space-y-1">
+                    <span class="text-xs" style={{ color: "var(--text-weak)" }}>需要转发的端口</span>
+                    <input type="number" min="1" max="65535" required value={manualForwardPort()} onInput={(event) => setManualForwardPort(event.currentTarget.value)} class="w-full h-9 px-3 rounded-md text-sm outline-none" style={{ color: "var(--text-base)", background: "var(--surface-inset)", border: "1px solid var(--border-base)" }} />
+                  </label>
+                  <label class="space-y-1">
+                    <span class="text-xs" style={{ color: "var(--text-weak)" }}>原先端口</span>
+                    <input type="number" min="1" max="65535" required value={manualOriginalPort()} onInput={(event) => setManualOriginalPort(event.currentTarget.value)} class="w-full h-9 px-3 rounded-md text-sm outline-none" style={{ color: "var(--text-base)", background: "var(--surface-inset)", border: "1px solid var(--border-base)" }} />
+                  </label>
+                  <label class="space-y-1">
+                    <span class="text-xs" style={{ color: "var(--text-weak)" }}>名称</span>
+                    <input value={manualForwardName()} onInput={(event) => setManualForwardName(event.currentTarget.value)} placeholder="例如：开发服务器" class="w-full h-9 px-3 rounded-md text-sm outline-none" style={{ color: "var(--text-base)", background: "var(--surface-inset)", border: "1px solid var(--border-base)" }} />
+                  </label>
+                  <Button type="submit" disabled={portForwardsLoading()}>
+                    <Plus class="w-4 h-4" />
+                    添加
+                  </Button>
+                </form>
+              </section>
+            </div>
+          </Show>
+
           {/* Appearance Tab */}
           <Show when={activeTab() === "appearance"}>
             <div class="space-y-6">
@@ -3422,8 +3568,7 @@ export function Settings() {
                   <div class="flex gap-2" role="group" aria-label="主题选择">
                     <For each={[
                       { value: "light" as const, label: "浅色", icon: () => <Sun class="w-4 h-4" /> },
-                        { value: "system" as const, label: "跟随系统", icon: () => <Monitor class="w-4 h-4" /> },
-                        { value: "police" as const, label: "科技警务", icon: () => <Radar class="w-4 h-4" /> },
+                      { value: "system" as const, label: "跟随系统", icon: () => <Monitor class="w-4 h-4" /> },
                     ]}>
                       {(option) => (
                         <button
@@ -3445,8 +3590,8 @@ export function Settings() {
                   </div>
                   <p class="text-xs mt-3" style={{ color: "var(--text-weak)" }}>
                     {theme.theme() === "system"
-                      ? `当前主题：跟随系统（${theme.resolved() === "dark" ? "警务显示" : "浅色显示"}）`
-                      : `当前主题：${theme.theme() === "light" ? "浅色" : theme.theme() === "police" ? "科技警务" : "跟随系统"}`}
+                      ? `当前主题：跟随系统（${theme.resolved() === "dark" ? "深色显示" : "浅色显示"}）`
+                      : `当前主题：${theme.theme() === "light" ? "浅色" : "跟随系统"}`}
                   </p>
                 </div>
               </section>

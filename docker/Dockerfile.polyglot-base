@@ -1,0 +1,36 @@
+ARG REGISTRY_PREFIX=docker.m.daocloud.io
+
+FROM ${REGISTRY_PREFIX}/library/python:3.13-slim-bookworm AS python-runtime
+FROM ${REGISTRY_PREFIX}/library/golang:1.26-trixie AS go-runtime
+
+FROM ${REGISTRY_PREFIX}/library/node:22-bookworm-slim
+
+LABEL org.opencontainers.image.title="AntCode Python Node Go Base"
+LABEL org.opencontainers.image.description="Base development environment with Python, Node.js, and Go"
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    GOPATH=/go \
+    PATH=/usr/local/go/bin:/go/bin:/usr/local/bin:$PATH
+
+COPY --from=python-runtime /usr/local /usr/local
+COPY --from=go-runtime /usr/local/go /usr/local/go
+
+RUN sed -i 's|http://deb.debian.org|http://mirrors.cloud.tencent.com|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/local/go/bin/go /usr/local/bin/go \
+    && ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
+    && mkdir -p /workspace /go/bin /go/pkg \
+    && python --version \
+    && pip --version \
+    && node --version \
+    && npm --version \
+    && go version
+
+WORKDIR /workspace
+
+CMD ["bash"]

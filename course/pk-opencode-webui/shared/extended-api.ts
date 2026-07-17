@@ -1199,6 +1199,44 @@ export async function handleExtendedEndpoint(
   url: URL,
   req: Request,
 ): Promise<Response | undefined> {
+  if (path === "/api/ext/port-forwards" && (method === "GET" || method === "POST")) {
+    const agentServerUrl = (process.env.AGENTSERVER_URL || "").trim()
+    const agentServerToken = (process.env.AGENTSERVER_TOKEN || "").trim()
+    if (!agentServerUrl || !agentServerToken) {
+      return Response.json({ error: "port forwarding is not configured for this sandbox" }, { status: 503 })
+    }
+
+    let target: URL
+    try {
+      target = new URL("/api/agent/port-forwards", agentServerUrl)
+    } catch {
+      return Response.json({ error: "invalid agent server URL" }, { status: 500 })
+    }
+    target.search = url.search
+
+    const headers = new Headers({
+      Authorization: `Bearer ${agentServerToken}`,
+      Accept: "application/json",
+    })
+    let body: string | undefined
+    if (method === "POST") {
+      headers.set("Content-Type", "application/json")
+      body = await req.text()
+    }
+
+    const upstream = await fetch(target, { method, headers, body }).catch((error) => {
+      console.error("[ExtAPI] port forwarding proxy error", error)
+      return null
+    })
+    if (!upstream) {
+      return Response.json({ error: "port forwarding service is unavailable" }, { status: 502 })
+    }
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: { "Content-Type": upstream.headers.get("Content-Type") || "application/json" },
+    })
+  }
+
   if (path === "/api/ext/telegram/settings" && method === "GET") {
     const data = await readTelegramSettings().catch((error) => {
       console.error("[ExtAPI] telegram settings read error", error)

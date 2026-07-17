@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
 // ToolDef defines an MCP tool.
 type ToolDef struct {
 	Name        string
-	description string                      // static description
-	dynamicDesc func() string               // dynamic description (overrides static if non-nil)
+	description string        // static description
+	dynamicDesc func() string // dynamic description (overrides static if non-nil)
 	InputSchema map[string]any
 	Annotations map[string]any
 }
@@ -139,6 +140,15 @@ func (b *Bridge) Tools() []ToolDef {
 			},
 			Annotations: map[string]any{"readOnlyHint": false},
 		},
+		{
+			Name:        "auto_forward_ports",
+			description: "Detect TCP ports currently listening in this sandbox and return external preview links for the reachable services.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+			Annotations: map[string]any{"readOnlyHint": true},
+		},
 	}
 }
 
@@ -155,9 +165,44 @@ func (b *Bridge) HandleTool(name string, args json.RawMessage) (*ToolResult, err
 		return b.handleSendMessage(args)
 	case "read_inbox":
 		return b.handleReadInbox(args)
+	case "auto_forward_ports":
+		return b.handleAutoForwardPorts(args)
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", name)
 	}
+}
+
+func (b *Bridge) handleAutoForwardPorts(args json.RawMessage) (*ToolResult, error) {
+	url := fmt.Sprintf("%s/api/agent/port-forwards?mode=detected", b.config.ServerURL)
+	body, err := b.apiGet(url)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Failed to detect port forwards: %v", err)), nil
+	}
+	var result struct {
+		Ports []struct {
+			Label      string `json:"label"`
+			Port       int    `json:"port"`
+			URL        string `json:"url"`
+			Accessible bool   `json:"accessible"`
+			BindHost   string `json:"bind_host"`
+		} `json:"ports"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return errorResult("Invalid port-forward response: " + err.Error()), nil
+	}
+	if len(result.Ports) == 0 {
+		return textResult("No listening TCP ports were detected in this sandbox."), nil
+	}
+	var summary strings.Builder
+	summary.WriteString("Detected port forwards:\n")
+	for _, port := range result.Ports {
+		status := "reachable"
+		if !port.Accessible {
+			status = "bound to " + port.BindHost + "; listen on 0.0.0.0 to make it reachable"
+		}
+		fmt.Fprintf(&summary, "\n- %s (%d): %s [%s]", port.Label, port.Port, port.URL, status)
+	}
+	return textResult(summary.String()), nil
 }
 
 // --- Tool Handlers ---

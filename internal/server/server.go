@@ -282,6 +282,8 @@ func (s *Server) Router() http.Handler {
 		r.Delete("/{id}", s.handleDeletePersonalSkill)
 		r.Put("/{id}/enabled", s.handleSetMarketplaceSkillEnabled)
 	})
+	r.With(s.withAgentSkillAuth).Get("/api/agent/port-forwards", s.handleAgentListPortForwards)
+	r.With(s.withAgentSkillAuth).Post("/api/agent/port-forwards", s.handleAgentCreatePortForward)
 
 	// Auth endpoints (no auth required)
 	if s.PasswordAuthEnabled {
@@ -905,6 +907,7 @@ type imBindingResponse struct {
 type sandboxPreviewLinkResponse struct {
 	Label        string `json:"label"`
 	Port         int    `json:"port"`
+	OriginalPort int    `json:"original_port,omitempty"`
 	URL          string `json:"url,omitempty"`
 	SubdomainURL string `json:"subdomain_url,omitempty"`
 	BindHost     string `json:"bind_host,omitempty"`
